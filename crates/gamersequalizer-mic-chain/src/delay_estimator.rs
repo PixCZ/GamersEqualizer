@@ -304,7 +304,9 @@ impl DelayEstimator {
       return LockChange::Refined;
     }
 
-    let needed = if self.locked.is_some() { CONFIRM_SWITCH } else { CONFIRM_FIRST };
+    // An unverified cached delay from an earlier session only gets `CONFIRM_FIRST` (2) before
+    // moving, same as locking from scratch; once verified in this session it gets `CONFIRM_SWITCH` (3).
+    let needed = if self.locked.is_some() && !self.locked_from_cache { CONFIRM_SWITCH } else { CONFIRM_FIRST };
     let count = match self.candidate {
       Some((c, n)) if (est - c).abs() <= AGREE_SAMPLES => n + 1,
       _ => 1,
@@ -429,13 +431,22 @@ mod tests {
     est.set_cached_delay(500);
     assert_eq!(est.current_delay(), Some(500));
 
-    // Two windows at a different delay are not enough to move a cached lock...
+    // One window (~1 s; 2 s fits only one 1.024 s window) is not enough to move a cached lock...
     let _ = run(&mut est, 4_000, 2, &reference);
     assert_eq!(est.current_delay(), Some(500));
-    // ...but a sustained change is.
-    let _ = run(&mut est, 4_000, 4, &reference);
+    // ...but two agreeing windows move an unverified cached delay (same bar as a fresh lock).
+    let _ = run(&mut est, 4_000, 3, &reference);
     let d = est.current_delay().unwrap_or(0);
     assert!((d as i64 - 4_000).abs() <= 6, "expected switch to ~4000, got {d}");
+    assert!(!est.is_from_cache());
+
+    // Once verified in this session, two agreeing windows are no longer enough: moving needs three.
+    let _ = run(&mut est, 1_500, 3, &reference);
+    let d_still = est.current_delay().unwrap_or(0);
+    assert!((d_still as i64 - 4_000).abs() <= 6, "measured lock must resist two windows, got {d_still}");
+    let _ = run(&mut est, 1_500, 4, &reference);
+    let d_moved = est.current_delay().unwrap_or(0);
+    assert!((d_moved as i64 - 1_500).abs() <= 6, "expected switch to ~1500 after 3 windows, got {d_moved}");
   }
 
   #[test]

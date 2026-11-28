@@ -1121,7 +1121,8 @@ fn private_report() {
     for model in [DenoiseModel::DeepFilterNet, DenoiseModel::DpdfNet, DenoiseModel::RnNoise] {
       let mut row = |gate_db: f32| {
         let out = run(model, gate_db, &mixed);
-        let (q, s) = (measure(&clean, &mixed, &out, output_lag(model, gate_db)), dnsmos.score_48k(&out));
+        let lag = output_lag(model, gate_db);
+        let (q, s) = (measure(&clean, &mixed, &out, lag), dnsmos.score_48k(out.get(lag..).unwrap_or(&out)));
         format!(
           "{:4.1} / {:3.1} [{:4.1}] {:.2}/{:.2}/{:.2}",
           q.soft_dropouts * 100.0,
