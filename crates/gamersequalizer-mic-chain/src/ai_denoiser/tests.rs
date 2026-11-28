@@ -489,6 +489,28 @@ fn test_flush_drops_audio_from_before_and_keeps_the_model() {
   }
 }
 
+/// Regression: the real-time `reset` (after a pause, on the takeover from RNNoise) rebuilt
+/// DeepFilterNet's network states, allocating on the audio thread and waking it up cold. It must
+/// keep the state; only `reset_cold` starts fresh.
+#[test]
+fn test_deepfilter_reset_keeps_the_network_state() {
+  let (clean, _) = speech_over_keyboard(-20.0, 0.0);
+  let (history, next) = clean.split_at(48_000);
+  let mut warm = DeepFilterEngine::load().unwrap();
+  let mut cold = DeepFilterEngine::load().unwrap();
+  for engine in [&mut warm, &mut cold] {
+    let mut x = history.to_vec();
+    x.chunks_mut(480).for_each(|b| engine.process(b, 1.0, 1.0));
+  }
+  warm.reset();
+  cold.reset_cold();
+  let (mut a, mut b) = (next[..48_000].to_vec(), next[..48_000].to_vec());
+  a.chunks_mut(480).for_each(|blk| warm.process(blk, 1.0, 1.0));
+  b.chunks_mut(480).for_each(|blk| cold.process(blk, 1.0, 1.0));
+  let diff = a.iter().zip(&b).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max);
+  assert!(diff > 1e-4, "reset and reset_cold gave the same output: reset dropped the network state");
+}
+
 /// Regression: DeepFilterNet keeps its lookahead frames while another model runs, and the switch
 /// back played them (about 40 ms of the speech from before).
 #[test]

@@ -777,6 +777,10 @@ impl AiVoiceIsolator {
   /// (denoiser switched back on, model change), never on a pause (`flush`).
   pub fn reset(&mut self) {
     self.reset_engines();
+    // Only here: `reset_engines` also runs on the real-time path (a model switch).
+    if let Some(df) = self.deepfilter.as_mut() {
+      df.reset_cold();
+    }
     self.in_net.reset();
     self.out_net = VoiceNet::new();
     if let Some(net) = self.soft_net.as_mut() {
