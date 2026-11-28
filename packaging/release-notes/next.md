@@ -4,8 +4,8 @@ Your microphone's noise suppression now uses a good deal less of your processor,
 same voice it put out before: not one sample changed. More of your CPU stays with the game, and the
 heaviest noise model is now a realistic pick for long sessions.
 
-- **AI noise suppression costs less.** Up to 27 % less processor time for the strongest model, 11 %
-  for the default one and 16 % for the lightest, with the same sound.
+- **AI noise suppression costs less.** About 26 % less processor time for the strongest model, 13 %
+  for the default one and 22 % for the lightest, with the same sound.
 - **Your voice leveler learns over speakers too.** With the echo canceller working against your
   speakers, the leveler used to hear almost none of your voice and stayed quiet; it now learns your
   loudness there as it does on a headset.
