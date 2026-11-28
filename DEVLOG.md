@@ -4259,3 +4259,62 @@ any of the 26386 voiceless blocks. Share of the voice sections where the key fir
   `04_after_aec.wav` (`SIG 2.48`) with Step 4 raises learned gain `+0.0 -> +19.1 dB` (`SIG 2.10, OVRL 1.81`
   vs live `1.97 / 1.68`; the remaining SIG drop is AEC3 distortion already in `04_after_aec.wav` when
   `aec.set_mic_gain_db` had no learned level).
+- **DPDFNet op-level profile & lossless speedup (`crates/gamersequalizer-mic-chain/src/dpdfnet.rs`):**
+  Added `#[ignore] dpdfnet::tests::op_profile_report` (modeled after `deep_filter`'s
+  `f16_weights_op_profile_report`) to find where DPDFNet's ~9.3 % of a core went inside `tract 0.23.11`:
+  - **Root causes found in stock `tract 0.23.11`:**
+    1. `8x GruSeq` (`hidden = 64`, `T = 48` / `40`, 352 sequential steps/frame) took `372.9 µs` (`38.1 %`
+       of op time) on AVX-512 vs `323.6 µs` on AVX2 (**49 µs slower on AVX-512**):
+       `GruSeq::declutter` skips `hidden <= 64`, leaving `X * W^T` on unpacked `ndarray::dot`; AMD's
+       `avx512_mmv_f32` picks `avx512_mmm_f32_128x1` for `m = 192, k = 64, n = 1` (2 tiles = 256 rows,
+       33 % wasted work vs `fma_mmm_f32_64x1`'s exact `3x64`); and `GruSeq::eval_with` does ~10 heap
+       allocations per call plus per-step `repack_tensor_view` / `mmm.run` / `c_view` / separate bias
+       loop / `ndarray` slice copy. `gru_seq.rs` also hardcodes `packing: 0`, blocking `f16` `R` weights
+       without a `tract-core` patch.
+    2. `4x OptBinChain(Mul+Add)` on `ln_inter` (`[40, 64]` and `[48, 64]`) took `41.9 µs` (AVX-512) /
+       `43.1 µs` (AVX2): their `[1, 64]` `Const` scale/bias tensors carry strides `[1, 1]` instead of
+       `natural_strides([1, 64]) = [64, 1]`, failing `OptBinChain::eval`'s `natural()` guard and falling
+       back to generic `ndarray` broadcast (4x slower than `ln_intra`'s `[1, 40/48, 64]`).
+    3. Why `f16` weights helped stock DPDFNet only 0-3 %: `4.36 MB` of `n = 1` `EinSum` weights convert
+       (`30x OptMatMul m:256 k:256 n:1` drops `73.7 -> 48.2 µs` on AVX-512), but small `m = 16/32/60`
+       `n = 1` matmuls lack an AVX-512 `16x1` `f16f32` packing and fall back to `fma_mmm_f32_32x1`
+       (`+7 µs`), while `GruSeq` (`800 KB`) and `n = 40/48` `inter_gru` matmuls (`720 KB`, `118 µs`)
+       stay `f32`.
+    4. Checked and left untouched: `OptMatMul m:1 k:192 n:480` (`19.1 µs`, `fma_mmm_f32_8x8` pads 7/8
+       rows); `tract` declutter splits GRU `Gemm`s 3-way (`m:64 k:64 n:40/48` and `m:256 k:256 n:1`),
+       though `OptMatMulPack` is already shared; `i8` weight quantization was not applied (voice
+       preservation risk and dequantization overhead on `64x64` matrices).
+  - **Kept (no `tract` fork, no `Cargo.toml` change):**
+    - `project_gru_seqs`: projects `GruSeq`'s `X * W^T + Wb` out into `EinSum` + `Add` before
+      `into_decluttered()` / `into_optimized()`.
+    - `normalize_const_strides`: rebuilds `f32` `Const` tensors with non-natural strides after
+      `into_optimized()` (fixes 13 `Const` nodes, `ln_inter` `OptBinChain` drops `41.9 -> ~4 µs`).
+    - `FastGruSeq64`: replaces the 8 projected `hidden = 64, batch = 1` `GruSeq` nodes with a
+      zero-alloc, register-tiled `[3][64][64]` AVX-512 / AVX2+FMA / scalar op reusing `tract`'s own
+      `Sigmoid` / `Tanh` (`8x GruSeq` `372.9 µs` -> `8x FastGruSeq64` `118.7 µs` + projected `EinSum`
+      `49.9 µs` on AVX-512; `323.6 -> 131.9 + 78.7 µs` on AVX2).
+  - **Measured on Ryzen 7 9800X3D (`op_profile_report`, median of 5x400 frames):**
+
+| Configuration                     | AVX-512 (µs/frame) | AVX-512 (% core) | AVX2 `-avx512f` (µs/frame) | AVX2 (% core) |
+| --------------------------------- | ------------------ | ---------------- | -------------------------- | ------------- |
+| Stock `tract 0.23.11`, `f32`      | 963.1              | 9.63 %           | 987.0                      | 9.87 %        |
+| Stock `tract 0.23.11`, `f16`      | 936.1              | 9.36 %           | 986.5                      | 9.87 %        |
+| Optimized (`FastGruSeq64`), `f32` | 711.2              | 7.11 %           | 825.2                      | 8.25 %        |
+| Optimized (`FastGruSeq64`), `f16` | 706.4              | 7.06 %           | 809.2                      | 8.09 %        |
+
+  - **End-to-end `cpu_breakdown_report` (median of 3 runs, AVX-512, `f16`):**
+
+| Metric                               | Before (M72 / M73) | After  | Delta           |
+| ------------------------------------ | ------------------ | ------ | --------------- |
+| DPDFNet alone                        | 9.22 %             | 7.00 % | -2.22 pt (-24 %) |
+| Whole denoiser, DPDFNet, speech      | 10.14 %            | 7.82 % | -2.32 pt (-23 %) |
+| Whole denoiser, DPDFNet, keys only   | -                  | 7.80 % | -               |
+
+  - **Accuracy & voice preservation:** `test_graph_opts_stay_close_to_stock_tract` (> 80 dB SNR vs stock
+    `tract`; `max_diff = 1.4e-8`, `94.3 dB` SNR) and `test_f16_weights_stay_close_to_f32` pass;
+    `private_report` (including DNSMOS), `near_pause_report` (`tails > 6 dB 47.6 %`, `speech > 15 dB 4.2 %`),
+    `whisper_gate_report` and `leveler_report` are unchanged.
+  - **Upstream `tract` candidates (not forked):** (1) `OptBinChain` natural-stride check should ignore
+    axes of length 1; (2) `GruSeq` should lower `MAX_UNPROJECTED_HIDDEN` below 64, pass `packing: *packing`
+    instead of `0`, and hoist per-call/per-step scratch buffers; (3) AMD `avx512_mmv_f32` should avoid
+    `128x1` when `m = 192` pads 33 % of rows (`fma_mmm_f32_64x1` is 43 µs faster than `128x1` there).
