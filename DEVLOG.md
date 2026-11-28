@@ -3928,8 +3928,8 @@ the app walks the Windows volume to an end.
 ## Milestone 73: Cheaper RNNoise, the leveler behind AEC3, quality scores; what was tried and dropped (2026-11-27 .. 2026-11-28)
 
 Branch `perf/ui-and-audio`, spec `docs/mic-optimizations-spec.md` (hypotheses checked one at a time on
-Windows; the voice must not get worse). Kept: steps 1 and 4. Dropped after measuring: steps 2A, 2B, 2C
-and 3, FastEnhancer (step 5) and FireRedVAD. New in the tests: DNSMOS and AECMOS.
+Windows; the voice must not get worse). Kept: steps 1 and 4. Dropped after measuring: steps 2A, 2B, 2C,
+2D and 3, FastEnhancer (step 5) and FireRedVAD. New in the tests: DNSMOS and AECMOS.
 
 ### Kept: rnnoise2 faster, bit for bit (step 1, `1784a03`)
 
@@ -3938,8 +3938,12 @@ and 3, FastEnhancer (step 5) and FireRedVAD. New in the tests: DNSMOS and AECMOS
   fit in i32).
 - `voice_probability` skips `dense_out` (a pass for the voice probability only), with a register
   accumulator for `vad_dense`.
-- `Model::Little` sits behind a feature that is off by default: the DLL is 1.55 MB smaller.
-- `in_net` 0.66 -> 0.51 % of a core, `process_frame` 92 -> 60 µs. Output bit-identical,
+- `Model::Little` sits behind the `little` feature (on by default in `rnnoise2`, disabled via
+  `default-features = false` in `gamersequalizer-mic-chain`): the `apo` DLL is 1.55 MB smaller
+  (54.71 -> 53.15 MB; `apo-dist` fat LTO already dead-stripped the blob at 52.98 MB).
+- Measured on Ryzen 7 9800X3D (AVX-512 VNNI, median of 3 runs): `in_net` 0.66 -> 0.51 % of a core
+  (-23 %), `process_frame` 92 -> 60 µs, `voice_probability` 65 -> 51 µs, whole denoiser DFN3 speech
+  3.20 -> 3.10 %, DFN3 keys only 2.86 -> 2.74 %, DPDFNet speech 10.41 -> 10.14 %. Output bit-identical,
   `private_report` identical.
 - rnnoise2's tests that use `Model::Little` (the three integration tests, the blob unit tests and
   `stage_timing`) need the `little` feature (`required-features`, `cfg`), so `--no-default-features`
@@ -4013,12 +4017,55 @@ detection.
 
 ### Dropped: steps 2 and 3 (measured, reverted)
 
-| Hypothesis                            | Why dropped                                                                                                    |
-| ------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| 2A: `vad_out` off                     | DPDFNet word tails lost > 6 dB 47.6 -> 47.9 %; RNNoise soft syllables lost 0.3 -> 1.0-1.4 %                    |
-| 2B: a stricter `vad_out`              | Already the mildest variant `(35, 0.03)` costs RNNoise 0.3 -> 0.9-1.2 %; gains nothing for DFN3                |
-| 2C: `rescue.net` and `out_net` as one | Saves 0.24 % of a core; capture `20261109-162331` loses more voice (4.5 -> 4.9 %)                              |
-| 3: more RNNoise in `ClickRescue`      | At 0.80 already 13 of 26 captures and the word tails get worse; pauses only 0.1-0.2 dB quieter (1.5 dB needed) |
+| Hypothesis                            | Why dropped                                                                                                                        |
+| ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| 2A: `vad_out` off                     | DPDFNet word tails lost > 6 dB 47.6 -> 47.9 %; RNNoise soft syllables lost 0.3 -> 1.0-1.4 %                                        |
+| 2B: a stricter `vad_out`              | Already the mildest variant `(35, 0.03)` costs RNNoise 0.3 -> 0.9-1.2 %; gains nothing for DFN3                                    |
+| 2C: `rescue.net` and `out_net` as one | Saves 0.24 % CPU; `162331` loses more voice (4.5 -> 4.9 %); loud-window removal drops on `204900` (-3.0 dB) and `144824` (-2.7 dB) |
+| 2D: `vad_out` re-armed by input voice | Nothing for DFN3 / DPDFNet; RNNoise loses word tails and whispers, also keyed by `in_net`; see below                               |
+| 3: more RNNoise in `ClickRescue`      | At 0.80: 13/26 captures & `near_pause` > 6 dB (7.8 -> 8.6 %; tails 22.2 % at 0.85, 33.3 % at 1.00); pauses only +0.1-0.2 dB        |
+
+2D, tried after 2A-2C were dropped. `vad_out` opens on one frame over 0.3, then every frame over 0.02 re-arms
+its 500 ms window, so typing right after speech could hold the gate open for as long as it goes on. The
+change: a weak frame still counts as voice, but re-arms the window only while `vad` or Silero heard a voice
+within the model latency plus a margin (100 ms, then 500 ms). Measured with a temporary
+`out_rearm_report` (the same build with the old and the new rule) and the whole matrix against HEAD:
+
+- DFN3 and DPDFNet: no change, on the private keys or the public ones. Their output leaves too little
+  of the keys for weak frames to chain; where the gate opens on keys, a strong frame or the input
+  detectors open it, and 2D does not touch those.
+- RNNoise, public ESC-50 keys at -20 dBFS: typing after speech (from 1 s after the last word)
+  43.8 -> 28.5 % of frames with the gate open, keys alone 31.1 -> 21.0 %. On the private keys no change.
+- RNNoise's voice:
+  - At 100 ms: soft syllables lost 0.3 -> 0.9-1.2 % (`private_report`).
+  - At 500 ms those come back, but word tails lost > 6 dB 1.0 -> 1.3 % (`near_pause_report`, the same
+    at both margins).
+  - With Silero off, whispers under the closed gate 9 -> 50 % (`whisper_gate_report`).
+- The cause: with RNNoise the input detector is the 2017 network, which misses soft voice that only
+  `vad_out` hears, and the weak frames that chain the keys are the same ones that hold that voice.
+- Follow-up, also dropped: RNNoise keyed by `in_net` (RNNoise 0.2, which hears soft syllables far
+  better), first alone (A), then with 2D at 100 ms on top. With `in_net` as RNNoise's input detector the
+  leveler goes by `level_key` there too, as for the heavy models. That costs about 0.5 % of a core
+  more. DFN3 and DPDFNet are unchanged in both. RNNoise against HEAD:
+
+| RNNoise                                             | HEAD          | A             | A + 2D        |
+| --------------------------------------------------- | ------------- | ------------- | ------------- |
+| Soft syllables lost, `private_report` (worst mix)   | 1.7 %         | 1.4 %         | 1.9 %         |
+| Word tails lost > 6 dB, `near_pause_report`         | 1.0 %         | 1.0 %         | 1.3 %         |
+| Voice frames under a closed gate, `scenario_report` | 0.02 %        | 0.10 %        | 0.10 %        |
+| Whisper under the gate, Silero off                  | 9 %           | 8 %           | 22 %          |
+| Clicks at -10 dBFS, speech lost > 15 dB             | 0.0 %         | 0.0 %         | 0.5 %         |
+| Private keys, typing after speech (from 1 s, -20)   | 3.0 %         | 10.1 %        | 10.1 %        |
+| Public keys, typing after speech / keys alone       | 43.8 / 31.1 % | 43.8 / 33.6 % | 28.3 / 23.5 % |
+
+  - A alone cuts fewer soft syllables in `private_report` (0.9 -> 0.3 % at -20 dBFS), but word onsets
+    in `scenario_report` come under the closed gate more often. `in_net` reports a frame (10 ms) later
+    than RNNoise's own network, and RNNoise's output leads the gate by only 20 ms. A also holds the gate
+    open longer when the private keys go on after speech: `in_net`'s keep threshold (0.2) chains on
+    them.
+  - On top of A, 2D still cuts word tails and whispers, as it did on the 2017 detector.
+  - The whole-chain golden test (RNNoise + leveler) came out 0.6-8.7 dB quieter in seconds 1-5 with A:
+    `level_key` learns later than RNNoise's own detection did.
 
 ### Dropped: FastEnhancer (step 5, offline only)
 
