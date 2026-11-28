@@ -14,8 +14,6 @@ the strongest model is now a realistic pick for long sessions.
 - **The echo canceller settles faster after a change.** Moved your speakers or switched devices since
   the last session? It finds the new echo timing sooner instead of holding on to the old one.
 
-**Also:** the window opens a little faster.
-
 ### Removed
 
 Sonar presets that a SteelSeries GG update brings are no longer added on their own. Click **Import
