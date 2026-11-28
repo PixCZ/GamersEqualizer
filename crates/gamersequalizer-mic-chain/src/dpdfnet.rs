@@ -470,6 +470,11 @@ fn matvec_64x64_add_body(r_t: &[[f32; 64]; 64], h: &[f32; 64], out: &mut [f32; 6
   }
 }
 
+/// `out[g] += r_blocks[g]^T * h` for the 3 gates, compiled for `avx512f`.
+///
+/// # Safety
+///
+/// The CPU must support `avx512f` (checked with `is_x86_feature_detected!` in `replace_gru_seq_64`).
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512f")]
 unsafe fn matvec_3x64x64_avx512(r_blocks: &[[[f32; 64]; 64]; 3], h: &[f32; 64], out: &mut [[f32; 64]; 3]) {
@@ -478,6 +483,11 @@ unsafe fn matvec_3x64x64_avx512(r_blocks: &[[[f32; 64]; 64]; 3], h: &[f32; 64], 
   }
 }
 
+/// `out[g] += r_blocks[g]^T * h` for the 3 gates, compiled for `avx2` and `fma`.
+///
+/// # Safety
+///
+/// The CPU must support `avx2` and `fma` (checked with `is_x86_feature_detected!` in `replace_gru_seq_64`).
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,fma")]
 unsafe fn matvec_3x64x64_avx2(r_blocks: &[[[f32; 64]; 64]; 3], h: &[f32; 64], out: &mut [[f32; 64]; 3]) {

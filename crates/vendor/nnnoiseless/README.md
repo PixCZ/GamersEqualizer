@@ -1,90 +1,32 @@
-# nnnoiseless
-[![Rust](https://github.com/jneem/nnnoiseless/workflows/Rust/badge.svg)](https://github.com/jneem/nnnoiseless/actions?query=workflow%3ARust)
-[![docs]( https://docs.rs/nnnoiseless/badge.svg)](https://docs.rs/nnnoiseless)
+# nnnoiseless (fork)
 
-`nnnoiseless` is a rust crate for suppressing audio noise. It is a rust port of
-the [`RNNoise`][1] C library, and is based on a recurrent
-neural network.
+The 2017 RNNoise network for the mic chain (`ai_denoiser/voice.rs`): the voice probability behind
+`out_net` and `ClickRescue`'s detector, and the RNNoise denoiser itself.
 
-While `nnnoiseless` is meant to be used as a library, a simple command-line
-tool is provided as an example. It operates on WAV files or RAW PCM files.
-Run
+| What     | Value                                                                              |
+| -------- | ---------------------------------------------------------------------------------- |
+| Upstream | [jneem/nnnoiseless](https://github.com/jneem/nnnoiseless) 0.5.2 (crates.io)        |
+| License  | BSD-3-Clause (`COPYING`, `AUTHORS`, unchanged from upstream)                       |
+| Model    | `src/weights.rnn`, upstream's built-in network, embedded with `include_bytes!`     |
 
-```
-cargo install nnnoiseless
-```
+## Why a fork
 
-to install it (you might need to install [rust](https://www.rustlang.org) first).
-Once `nnnoiseless` is installed, you can run it like
+`out_net` and `ClickRescue` only read the voice probability and threw the denoised audio away, yet
+`process_frame` ran the whole network, the pitch filter and the synthesis for it. Upstream has no
+call that returns the probability alone.
 
-```
-nnnoiseless input.wav output.wav
-```
+## Changes against upstream
 
-or, for more advanced usage, try
+- Library only: the CLI, the C API, the training scripts and the examples are left out, and with
+  them the `bin` / `capi` features and their dependencies.
+- `DenoiseState::voice_probability` (`denoise.rs`) and `RnnState::compute_vad` (`rnn.rs`): run the
+  frame analysis, `input_dense`, `vad_gru` and `vad_output` only. They skip `noise_gru`,
+  `denoise_gru` and `denoise_output` (95 % of the network's multiply-adds), the pitch filter, the
+  gains and the inverse FFT. The state they skip never feeds the analysis or the VAD, so the
+  probability is the same as `process_frame`'s, bit for bit.
+- Outside the workspace and its lints, like the other forks; upstream's two `unsafe` casts (`f32`
+  arrays as `Complex<f32>`) are kept as they are.
 
-```
-nnnoiseless --help
-```
-
-## Safety
-
-Except for the C API described below, `nnnoiseless` is mostly written in safe
-rust. It currently uses `unsafe` in two places, to cast arrays of `f32`s to
-arrays of `Complex<f32>`s with half the length; this delivers a small but
-measurable performance improvement. If a future version of
-[`RustFFT`](https://github.com/awelkie/RustFFT) has built-in support for
-real-only FFTs, this unsafe code will be removed.
-
-## C API
-
-It is possible to install `nnnoiseless` as a library usable from `C`, with an
-[`RNNoise`][1]-compatible header.
-
-``` sh
-$ cargo install cargo-c
-$ mkdir staging-nnnoiseless
-$ cargo cinstall --destdir staging-nnnoiseless
-$ sudo cp -a staging-nnnoiseless/* /
-```
-
-# Custom models
-
-`nnnoiseless` is based on a neural network. There's one built in, but you can
-also swap out the built-in network for your own. (This might be useful, for
-example, if you have a particular kind of noise that you want to filter out and
-`nnnoiseless`'s built-in network doesn't do a good enough job.)
-
-## Loading a `nnnoiseless` network
-
-Let's suppose that you've already trained (or downloaded from somewhere) your
-neural network weights, and that they are in the file `weights.rnn`. You can use
-these weights for the `nnnoiseless` binary by passing in the `--model` option:
-
-```
-nnnoiseless --model=weights.rnn input.wav output.wav
-```
-
-On the other hand, if you're using `nnnoiseless` as a library, you can load your
-neural network weights using [`RnnModel::from_bytes`] or [`RnnModel::from_static_bytes`].
-
-## Converting an `RNNoise` network
-
-Some people have already made their own neural network weights for `RNNoise`
-(for example, [here](https://github.com/GregorR/rnnoise-models)). These
-weights can be used in `nnnoiseless` also, but you'll need to first convert them
-from the (text-based) `RNNoise` format to the (binary) `nnnoiseless` format. There
-is a script in the `train` directory that can do this for you: just run
-
-```
-python train/convert_rnnoise.py input_file.txt output_file.rnn
-```
-
-## Training your own weights
-
-This is a little involved, but at least it's documented now. See `train/README.md` for
-more information.
-
-[1]: https://github.com/xiph/rnnoise
-[`RnnModel::from_bytes`]: https://docs.rs/nnnoiseless/latest/nnnoiseless/struct.RnnModel.html#method.from_bytes
-[`RnnModel::from_static_bytes`]: https://docs.rs/nnnoiseless/latest/nnnoiseless/struct.RnnModel.html#method.from_static_bytes
+Check after any change: `cargo test --release --manifest-path crates/vendor/nnnoiseless/Cargo.toml`
+(`voice_probability_matches_process_frame` compares both calls bit for bit over 80 frames with
+silent ones among them); `scripts/check.ps1` runs it.

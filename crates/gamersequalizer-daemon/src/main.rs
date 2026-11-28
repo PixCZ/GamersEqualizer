@@ -202,10 +202,8 @@ fn run_gui_mode() {
       viewport = viewport.with_position([g.x, g.y]);
     }
   }
-  let before_wgpu_probe = Instant::now();
   let mut wgpu_setup = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
   wgpu_setup.instance_descriptor.backends = wgpu_backends();
-  let wgpu_probe_ms = before_wgpu_probe.elapsed().as_millis();
   // No power preference: wgpu then takes the first adapter in DXGI's order, which follows the
   // user's choice in Windows graphics settings or the NVIDIA panel (default: the integrated GPU).
   wgpu_setup.power_preference = wgpu::PowerPreference::None;
@@ -234,7 +232,6 @@ fn run_gui_mode() {
         takeover_ms,
         audio_ms,
         state_ms,
-        wgpu_probe_ms,
         eframe_ms,
         fonts_ms,
         ready_at: Instant::now(),

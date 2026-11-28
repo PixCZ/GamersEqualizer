@@ -144,8 +144,7 @@ impl AppState {
     let selected_mic_endpoint_id = shm.and_then(|h| h.get_selected_mic_id());
 
     let mic_profile = super::mic_presets::startup_mic_profile(&storage, &available_mic_profiles);
-    // When the background service is running, it already synced new Sonar presets at service start.
-    let output_eq = load_output_eq(&storage, !crate::daemon_running());
+    let output_eq = load_output_eq(&storage);
     let autostart_enabled = crate::autostart::is_autostart_enabled();
     let prefs = super::prefs::UiPrefs::load_or_default(storage.base_dir());
     crate::i18n::set_language(prefs.language);
@@ -486,12 +485,9 @@ pub(crate) fn mic_volume_max(h: Option<&ShmHeader>) -> f32 {
   if h.is_some_and(|h| h.mic_leveler_enabled.load(Ordering::Relaxed)) { 1.0 } else { 3.0 }
 }
 
-/// The output EQ engine as the window and the service start it: first the presets a GG update
-/// added (when `sync_sonar` is true) and the built-in game presets, then the profiles are loaded.
-pub(crate) fn load_output_eq(storage: &ProfileStorage, sync_sonar: bool) -> OutputEq {
+/// The output EQ engine as the window and the service start it: first the built-in game presets,
+/// then the profiles are loaded. Sonar profiles come in only through "Import from Sonar DB".
+pub(crate) fn load_output_eq(storage: &ProfileStorage) -> OutputEq {
   crate::output_eq::game_presets::seed_builtin_game_presets(storage);
-  if sync_sonar {
-    crate::sonar_importer::sync_new_sonar_profiles(storage);
-  }
   OutputEq::new(storage.clone())
 }

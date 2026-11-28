@@ -4239,82 +4239,106 @@ any of the 26386 voiceless blocks. Share of the voice sections where the key fir
 
 ### Follow-ups (2026-11-28)
 
-- **Vendored `nnnoiseless` VAD-only pass (`crates/vendor/nnnoiseless`):** `out_net` and `ClickRescue`'s
-  detector only read the 2017 RNNoise voice probability and discarded the denoised audio. Added
-  `DenoiseState::voice_probability` (`RnnState::compute_vad`: runs only `input_dense`, `vad_gru`,
-  `vad_output`, skipping `noise_gru` / `denoise_gru` / `denoise_output` — 95 % of the RNN MACs — plus
-  `pitch_filter`, `apply_gain` and iFFT synthesis). Bit-identical (`voice_probability_matches_process_frame`,
-  zero `unsafe`). Measured on Ryzen 7 9800X3D (median of 3 `cpu_breakdown_report` runs):
-  - `out_net (RNNoise 2017 VAD)`: `0.27 -> 0.15 %` of a core (`-44 %`).
-  - Whole denoiser: RNNoise speech `0.68 -> 0.56 %` (`-18 %`), keys only `0.67 -> 0.59 %`; DFN3 speech
-    `3.10 -> 2.88 %` (`-0.22 %` of a core, `-7 %`, matching 2C's CPU saving with zero voice loss).
-- **Stale cached echo delay (`DelayEstimator`, `d772d96`):** an unverified cached delay now needs
-  `CONFIRM_FIRST` (2) agreeing windows to move, same as a fresh lock, instead of `CONFIRM_SWITCH` (3);
-  once verified by one agreeing window in the session it keeps 3. Dropping the cached delay on `ERLE ~ 0`
-  was rejected after checking all 20 locked captures: 5 valid speaker captures (`205013`, `210655`,
-  `115931`, `124950`, `125717`) keep linear `erle_db < 1.0 dB` for 11-60 s.
-- **DNSMOS alignment (`d772d96`) & `20261109-205013` replay:** slicing `&out[lag..]` before
-  `dnsmos.score_48k` removes the spurious `-0.04..-0.24` SIG drop on `auto + lookahead` (all 9 cells now
-  within `±0.00..0.03` SIG; RNNoise -20/0 `3.18` vs `3.18`). Replaying `20261109-205013` from
-  `04_after_aec.wav` (`SIG 2.48`) with Step 4 raises learned gain `+0.0 -> +19.1 dB` (`SIG 2.10, OVRL 1.81`
-  vs live `1.97 / 1.68`; the remaining SIG drop is AEC3 distortion already in `04_after_aec.wav` when
-  `aec.set_mic_gain_db` had no learned level).
-- **DPDFNet op-level profile & lossless speedup (`crates/gamersequalizer-mic-chain/src/dpdfnet.rs`):**
-  Added `#[ignore] dpdfnet::tests::op_profile_report` (modeled after `deep_filter`'s
-  `f16_weights_op_profile_report`) to find where DPDFNet's ~9.3 % of a core went inside `tract 0.23.11`:
-  - **Root causes found in stock `tract 0.23.11`:**
-    1. `8x GruSeq` (`hidden = 64`, `T = 48` / `40`, 352 sequential steps/frame) took `372.9 µs` (`38.1 %`
-       of op time) on AVX-512 vs `323.6 µs` on AVX2 (**49 µs slower on AVX-512**):
-       `GruSeq::declutter` skips `hidden <= 64`, leaving `X * W^T` on unpacked `ndarray::dot`; AMD's
-       `avx512_mmv_f32` picks `avx512_mmm_f32_128x1` for `m = 192, k = 64, n = 1` (2 tiles = 256 rows,
-       33 % wasted work vs `fma_mmm_f32_64x1`'s exact `3x64`); and `GruSeq::eval_with` does ~10 heap
-       allocations per call plus per-step `repack_tensor_view` / `mmm.run` / `c_view` / separate bias
-       loop / `ndarray` slice copy. `gru_seq.rs` also hardcodes `packing: 0`, blocking `f16` `R` weights
-       without a `tract-core` patch.
-    2. `4x OptBinChain(Mul+Add)` on `ln_inter` (`[40, 64]` and `[48, 64]`) took `41.9 µs` (AVX-512) /
-       `43.1 µs` (AVX2): their `[1, 64]` `Const` scale/bias tensors carry strides `[1, 1]` instead of
-       `natural_strides([1, 64]) = [64, 1]`, failing `OptBinChain::eval`'s `natural()` guard and falling
-       back to generic `ndarray` broadcast (4x slower than `ln_intra`'s `[1, 40/48, 64]`).
-    3. Why `f16` weights helped stock DPDFNet only 0-3 %: `4.36 MB` of `n = 1` `EinSum` weights convert
-       (`30x OptMatMul m:256 k:256 n:1` drops `73.7 -> 48.2 µs` on AVX-512), but small `m = 16/32/60`
-       `n = 1` matmuls lack an AVX-512 `16x1` `f16f32` packing and fall back to `fma_mmm_f32_32x1`
-       (`+7 µs`), while `GruSeq` (`800 KB`) and `n = 40/48` `inter_gru` matmuls (`720 KB`, `118 µs`)
-       stay `f32`.
-    4. Checked and left untouched: `OptMatMul m:1 k:192 n:480` (`19.1 µs`, `fma_mmm_f32_8x8` pads 7/8
-       rows); `tract` declutter splits GRU `Gemm`s 3-way (`m:64 k:64 n:40/48` and `m:256 k:256 n:1`),
-       though `OptMatMulPack` is already shared; `i8` weight quantization was not applied (voice
-       preservation risk and dequantization overhead on `64x64` matrices).
-  - **Kept (no `tract` fork, no `Cargo.toml` change):**
-    - `project_gru_seqs`: projects `GruSeq`'s `X * W^T + Wb` out into `EinSum` + `Add` before
-      `into_decluttered()` / `into_optimized()`.
-    - `normalize_const_strides`: rebuilds `f32` `Const` tensors with non-natural strides after
-      `into_optimized()` (fixes 13 `Const` nodes, `ln_inter` `OptBinChain` drops `41.9 -> ~4 µs`).
-    - `FastGruSeq64`: replaces the 8 projected `hidden = 64, batch = 1` `GruSeq` nodes with a
-      zero-alloc, register-tiled `[3][64][64]` AVX-512 / AVX2+FMA / scalar op reusing `tract`'s own
-      `Sigmoid` / `Tanh` (`8x GruSeq` `372.9 µs` -> `8x FastGruSeq64` `118.7 µs` + projected `EinSum`
-      `49.9 µs` on AVX-512; `323.6 -> 131.9 + 78.7 µs` on AVX2).
-  - **Measured on Ryzen 7 9800X3D (`op_profile_report`, median of 5x400 frames):**
+#### The 2017 RNNoise network as a voice detector only (`crates/vendor/nnnoiseless`)
 
-| Configuration                     | AVX-512 (µs/frame) | AVX-512 (% core) | AVX2 `-avx512f` (µs/frame) | AVX2 (% core) |
-| --------------------------------- | ------------------ | ---------------- | -------------------------- | ------------- |
-| Stock `tract 0.23.11`, `f32`      | 963.1              | 9.63 %           | 987.0                      | 9.87 %        |
-| Stock `tract 0.23.11`, `f16`      | 936.1              | 9.36 %           | 986.5                      | 9.87 %        |
-| Optimized (`FastGruSeq64`), `f32` | 711.2              | 7.11 %           | 825.2                      | 8.25 %        |
-| Optimized (`FastGruSeq64`), `f16` | 706.4              | 7.06 %           | 809.2                      | 8.09 %        |
+`out_net` and `ClickRescue`'s detector read only the voice probability of the 2017 network and threw
+the denoised audio away. nnnoiseless is now a vendored fork with `DenoiseState::voice_probability`:
+the frame analysis, `input_dense`, `vad_gru` and `vad_output`, without `noise_gru`, `denoise_gru` and
+`denoise_output` (95 % of the network's multiply-adds), the pitch filter, the gains and the inverse
+FFT. The probability is the same as `process_frame`'s bit for bit
+(`voice_probability_matches_process_frame`); the fork adds no `unsafe`.
 
-  - **End-to-end `cpu_breakdown_report` (median of 3 runs, AVX-512, `f16`):**
+Ryzen 7 9800X3D, `cpu_breakdown_report`, median of 3 runs, % of a core:
 
-| Metric                               | Before (M72 / M73) | After  | Delta           |
-| ------------------------------------ | ------------------ | ------ | --------------- |
-| DPDFNet alone                        | 9.22 %             | 7.00 % | -2.22 pt (-24 %) |
-| Whole denoiser, DPDFNet, speech      | 10.14 %            | 7.82 % | -2.32 pt (-23 %) |
-| Whole denoiser, DPDFNet, keys only   | -                  | 7.80 % | -               |
+| Part                      | Before | After | Change |
+| ------------------------- | ------ | ----- | ------ |
+| `out_net` (2017 VAD)      | 0.27   | 0.15  | -44 %  |
+| Denoiser, RNNoise, speech | 0.68   | 0.56  | -18 %  |
+| Denoiser, RNNoise, keys   | 0.67   | 0.59  | -12 %  |
+| Denoiser, DFN3, speech    | 3.10   | 2.88  | -7 %   |
 
-  - **Accuracy & voice preservation:** `test_graph_opts_stay_close_to_stock_tract` (> 80 dB SNR vs stock
-    `tract`; `max_diff = 1.4e-8`, `94.3 dB` SNR) and `test_f16_weights_stay_close_to_f32` pass;
-    `private_report` (including DNSMOS), `near_pause_report` (`tails > 6 dB 47.6 %`, `speech > 15 dB 4.2 %`),
-    `whisper_gate_report` and `leveler_report` are unchanged.
-  - **Upstream `tract` candidates (not forked):** (1) `OptBinChain` natural-stride check should ignore
-    axes of length 1; (2) `GruSeq` should lower `MAX_UNPROJECTED_HIDDEN` below 64, pass `packing: *packing`
-    instead of `0`, and hoist per-call/per-step scratch buffers; (3) AMD `avx512_mmv_f32` should avoid
-    `128x1` when `m = 192` pads 33 % of rows (`fma_mmm_f32_64x1` is 43 µs faster than `128x1` there).
+For DFN3 that is the CPU 2C would have saved, with no voice lost.
+
+#### A cached echo delay moves sooner (`DelayEstimator`, `d772d96`)
+
+A delay cached from an earlier session and not yet confirmed now moves after 2 agreeing windows
+(`CONFIRM_FIRST`, as a fresh lock), not 3 (`CONFIRM_SWITCH`). Once one window in this session agrees
+with it, it needs 3 again. Dropping the cached delay when the ERLE stays near 0 was rejected: of the
+20 locked captures, 5 valid speaker captures (`205013`, `210655`, `115931`, `124950`, `125717`) keep
+the linear ERLE under 1 dB for 11-60 s.
+
+#### DNSMOS aligned, `205013` replayed (`d772d96`)
+
+`private_report` now scores the output from `lag` on, so the lookahead's delay no longer costs it
+DNSMOS points. The SIG drop of 0.04-0.24 for auto + lookahead in the table above was that delay:
+aligned, all 9 cells are within 0.00-0.03 SIG of plain auto (RNNoise -20 dBFS / 0 dB: 3.18 and
+3.18).
+
+Replaying `20261109-205013` from `04_after_aec.wav` (SIG 2.48) with the Silero key behind AEC3 (Step
+4): the leveler learns +19.1 dB instead of +0.0 dB, SIG / OVRL 2.10 / 1.81 against the live 1.97 /
+1.68. The rest of the SIG loss is AEC3's distortion, already in `04_after_aec.wav`, recorded while
+`aec.set_mic_gain_db` had no learned level yet.
+
+#### DPDFNet 24 % cheaper, output unchanged (`dpdfnet.rs`)
+
+`dpdfnet::tests::op_profile_report` (`#[ignore]`d, like `deep_filter`'s
+`f16_weights_op_profile_report`) times every op of the model in tract 0.23.11. Where the time went:
+
+- The 8 `GruSeq` ops (hidden 64, 48 or 40 steps, 352 steps a frame): 372.9 µs, 38 % of the op time,
+  on AVX-512 and 323.6 µs on AVX2, so AVX-512 was 49 µs slower. Three causes in tract:
+  `GruSeq::declutter` skips hidden <= 64 and leaves `X * W^T` on ndarray's unpacked `dot`; for
+  m 192, k 64, n 1 tract picks the AVX-512 `128x1` kernel, which computes 256 rows for 192 (the AVX2
+  `64x1` fits exactly); and every call allocates about 10 times and repacks R, dispatches the
+  kernel and copies slices on every step. `gru_seq.rs` also hardcodes `packing: 0`, so R cannot be
+  f16 without patching tract.
+- The 4 `OptBinChain` (Mul + Add) of `ln_inter` (`[40, 64]`, `[48, 64]`): 41.9 µs. Their `[1, 64]`
+  constants have strides `[1, 1]`, not `[64, 1]`, so `OptBinChain::eval` takes ndarray's generic
+  broadcast, 4 times slower than the `[1, 40/48, 64]` of `ln_intra`.
+- Why f16 weights gained only 0-3 %: the 30 `OptMatMul` m 256, k 256, n 1 drop from 73.7 to 48.2 µs,
+  but the small m 16 / 32 / 60 products have no AVX-512 f16 kernel and fall back to the f32 `32x1`
+  one (+7 µs), and `GruSeq` (800 KB) and the n 40 / 48 products of `inter_gru` (720 KB, 118 µs) stay
+  f32.
+- Left as they are: `OptMatMul` m 1, k 192, n 480 (19.1 µs, the `8x8` kernel wastes 7 of 8 rows);
+  tract splitting the GRU `Gemm`s three ways (the packing is shared already); int8 weights (a risk to
+  the voice, and the dequantization costs about what it saves on 64 x 64 matrices).
+
+Changed, without a tract fork or a new dependency:
+
+- `project_gru_seqs`: moves `GruSeq`'s `X * W^T + Wb` into `EinSum` + `Add` before declutter, as tract
+  does for hidden > 64.
+- `normalize_const_strides`: after `into_optimized()` rebuilds the 13 f32 constants with other
+  strides; `ln_inter` drops from 41.9 to about 4 µs.
+- `FastGruSeq64`: replaces the 8 projected hidden 64, batch 1 `GruSeq`s. R is stored transposed as
+  `[3][64][64]`; the step loop allocates nothing (only the two output tensors per call) and uses
+  tract's own `Sigmoid` and `Tanh`, built for AVX-512, AVX2 + FMA or plain code. AVX-512: 8 x
+  `GruSeq` 372.9 µs -> 118.7 µs plus 49.9 µs for the projected `EinSum`; AVX2: 323.6 -> 131.9 + 78.7
+  µs.
+
+`op_profile_report`, median of 5 x 400 frames, Ryzen 7 9800X3D (AVX2: `TRACT_CPU_ISA=-avx512f`):
+
+| Model            | AVX-512, µs / frame | AVX-512, % of a core | AVX2, µs / frame | AVX2, % of a core |
+| ---------------- | ------------------- | -------------------- | ---------------- | ----------------- |
+| tract as is, f32 | 963.1               | 9.63                 | 987.0            | 9.87              |
+| tract as is, f16 | 936.1               | 9.36                 | 986.5            | 9.87              |
+| Optimized, f32   | 711.2               | 7.11                 | 825.2            | 8.25              |
+| Optimized, f16   | 706.4               | 7.06                 | 809.2            | 8.09              |
+
+The whole chain, `cpu_breakdown_report`, median of 3 runs, AVX-512, f16, % of a core. "Before" is
+from milestones 72 / 73 with this report; the 10.2 in the FastEnhancer table above is the model
+alone in another test:
+
+| Part                       | Before | After | Change          |
+| -------------------------- | ------ | ----- | --------------- |
+| DPDFNet alone              | 9.22   | 7.00  | -2.22 (-24 %)   |
+| Denoiser, DPDFNet, speech  | 10.14  | 7.82  | -2.32 (-23 %)   |
+| Denoiser, DPDFNet, keys    | -      | 7.80  | -               |
+
+- The output stays the same: `test_graph_opts_stay_close_to_stock_tract` compares it with tract as
+  is (largest difference 1.4e-8, 94.3 dB under the signal; the test asks for 80 dB), and
+  `test_f16_weights_stay_close_to_f32` passes. `private_report` (with DNSMOS), `near_pause_report`
+  (tails > 6 dB 47.6 %, speech > 15 dB 4.2 %), `whisper_gate_report` and `leveler_report` did not
+  change.
+- To offer tract upstream, not forked: `OptBinChain`'s natural-stride check should ignore axes of
+  length 1; `GruSeq` should project from a smaller hidden size than 64, pass `packing: *packing`
+  instead of 0 and keep its scratch buffers between calls and steps; AMD `avx512_mmv_f32` should not
+  pick `128x1` when m 192 wastes a third of the rows (`64x1` is 43 µs faster there).

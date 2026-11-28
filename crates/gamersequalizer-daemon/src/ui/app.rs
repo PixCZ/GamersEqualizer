@@ -27,7 +27,6 @@ pub struct StartupTiming {
   pub takeover_ms: u128,
   pub audio_ms: u128,
   pub state_ms: u128,
-  pub wgpu_probe_ms: u128,
   pub eframe_ms: u128,
   pub fonts_ms: u128,
   pub ready_at: Instant,
@@ -253,8 +252,8 @@ impl eframe::App for GamersEqualizerApp {
         let total = t.started.elapsed().as_millis();
         let frame1 = t.ready_at.elapsed().as_millis();
         info!(
-          "[Startup] window ready in {total} ms (takeover {}, audio {}, state {}, wgpu_probe {}, eframe {}, fonts {}, frame1 {})",
-          t.takeover_ms, t.audio_ms, t.state_ms, t.wgpu_probe_ms, t.eframe_ms, t.fonts_ms, frame1
+          "[Startup] window ready in {total} ms (takeover {}, audio {}, state {}, eframe {}, fonts {}, frame1 {})",
+          t.takeover_ms, t.audio_ms, t.state_ms, t.eframe_ms, t.fonts_ms, frame1
         );
       }
       self.startup_stage = 1;
