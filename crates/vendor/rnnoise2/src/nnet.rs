@@ -417,6 +417,7 @@ mod tests {
   }
 
   /// Per-layer cost of one frame (`--release -- --ignored --nocapture stage_timing`).
+  #[cfg(feature = "little")]
   #[test]
   #[ignore = "timing report, run with --release"]
   fn stage_timing() {

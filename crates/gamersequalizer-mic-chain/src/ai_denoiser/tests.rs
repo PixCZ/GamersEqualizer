@@ -81,11 +81,15 @@ fn test_leveler_fallback_key_runs_only_behind_active_aec() {
   let sure = AEC_LEVEL_SOFT_PROB + 0.01;
   let mut run = 0;
   for _ in 0..AEC_LEVEL_SOFT_CHUNKS - 1 {
-    assert!(!aec_level_key(&mut run, sure));
+    count_aec_level_chunk(&mut run, sure);
+    assert!(run < AEC_LEVEL_SOFT_CHUNKS);
   }
-  assert!(aec_level_key(&mut run, sure));
-  assert!(!aec_level_key(&mut run, AEC_LEVEL_SOFT_PROB));
-  assert!(!aec_level_key(&mut run, sure));
+  count_aec_level_chunk(&mut run, sure);
+  assert!(run >= AEC_LEVEL_SOFT_CHUNKS, "the last chunk of the run");
+  count_aec_level_chunk(&mut run, AEC_LEVEL_SOFT_PROB);
+  assert_eq!(run, 0, "a chunk at the threshold is not sure; the run restarts");
+  count_aec_level_chunk(&mut run, sure);
+  assert!(run < AEC_LEVEL_SOFT_CHUNKS, "a restarted run needs all its chunks again");
 
   // DPDFNet with the gate off: Silero (`soft_net`) is idle unless `set_aec_active(true)` asks
   // for it; outside active AEC, neither the audio nor `heard_level_voice` may move a bit.

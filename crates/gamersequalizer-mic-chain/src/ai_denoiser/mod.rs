@@ -231,7 +231,9 @@ pub struct AiVoiceIsolator {
   /// Someone reads `heard_voice` / `heard_level_voice` while bypassed (`set_voice_wanted`).
   voice_wanted: bool,
   /// The echo canceller in front of us is actively suppressing a live reference (`AecState::Locked`):
-  /// `heard_level_voice` then also accepts `AEC_LEVEL_SOFT_CHUNKS` Silero chunks above `AEC_LEVEL_SOFT_PROB`.
+  /// `heard_level_voice` then also accepts `AEC_LEVEL_SOFT_CHUNKS` Silero chunks above `AEC_LEVEL_SOFT_PROB`
+  /// wherever `in_net` is its key: DFN3 / DPDFNet, and every model with the denoiser off. With RNNoise
+  /// running the leveler goes by RNNoise's own `voice`, as before.
   aec_active: bool,
   /// Consecutive 32 ms `soft_net` chunks above `AEC_LEVEL_SOFT_PROB` while `aec_active`.
   aec_soft_run: u32,
@@ -551,7 +553,7 @@ impl AiVoiceIsolator {
           let (soft_prob, aec_soft_run) = (&mut self.soft_prob, &mut self.aec_soft_run);
           net.process(samples, |p| {
             *soft_prob = soft_prob.max(p);
-            let _ = aec_level_key(aec_soft_run, p);
+            count_aec_level_chunk(aec_soft_run, p);
           });
         }
         self.soft_ran = true;
@@ -657,7 +659,7 @@ impl AiVoiceIsolator {
             *soft_recent = [soft_recent[1], p];
           }
           if soft_for_level {
-            let _ = aec_level_key(aec_soft_run, p);
+            count_aec_level_chunk(aec_soft_run, p);
           }
         });
       }
@@ -990,10 +992,11 @@ fn level_key(run: &mut u32, prob: f32) -> bool {
   *run >= LEVEL_MIN_FRAMES
 }
 
-/// One `soft_net` 32 ms chunk into the leveler's fallback key behind active AEC3.
-fn aec_level_key(run: &mut u32, prob: f32) -> bool {
+/// One `soft_net` 32 ms chunk into the leveler's fallback key behind active AEC3. The key is on
+/// while `run >= AEC_LEVEL_SOFT_CHUNKS`, checked after the block: a chunk ends only every few
+/// blocks, and the key holds in between.
+fn count_aec_level_chunk(run: &mut u32, prob: f32) {
   *run = if prob > AEC_LEVEL_SOFT_PROB { run.saturating_add(1) } else { 0 };
-  *run >= AEC_LEVEL_SOFT_CHUNKS
 }
 
 fn latency_samples(model: DenoiseModel) -> usize {

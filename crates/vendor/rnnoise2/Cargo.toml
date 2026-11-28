@@ -26,6 +26,19 @@ hound = "3.5"
 # Only for the `rnnoise2_report` / `rnnoise2_bench` comparison (ignored tests).
 nnnoiseless = { version = "0.5", default-features = false }
 
+# These compare both models, so they need the `little` blob (`--no-default-features` skips them).
+[[test]]
+name = "no_alloc"
+required-features = ["little"]
+
+[[test]]
+name = "reference"
+required-features = ["little"]
+
+[[test]]
+name = "report"
+required-features = ["little"]
+
 # Excluded from the workspace, so the workspace lints are copied here (.claude/rules/code-style.md).
 [lints.rust]
 unsafe_code = "deny"
