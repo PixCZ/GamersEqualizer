@@ -6,7 +6,7 @@ members = [
     "crates/gamersequalizer-apo",
 ]
 # Third-party forks, built only as dependencies of our crates (not linted as our code).
-exclude = ["crates/vendor/deep_filter", "crates/vendor/rnnoise2", "crates/vendor/silero_vad", "crates/vendor/egui-wgpu"]
+exclude = ["crates/vendor/deep_filter", "crates/vendor/nnnoiseless", "crates/vendor/rnnoise2", "crates/vendor/silero_vad", "crates/vendor/egui-wgpu"]
 resolver = "2"
 
 [workspace.package]
@@ -61,8 +61,8 @@ windows = { version = "0.62", features = [
 windows-core = "0.62"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-# Library only: default features build the CLI (clap, hound, dasp: ~27 crates).
-nnnoiseless = { version = "0.5", default-features = false }
+# Vendored fork (BSD-3-Clause): library only + bit-identical `voice_probability` pass.
+nnnoiseless = { path = "crates/vendor/nnnoiseless" }
 eframe = { version = "0.37", default-features = false, features = ["default_fonts", "wgpu"] }
 # Since 0.37 the bundled emoji fonts are a separate feature; `theme::with_icon` (icon buttons) and the
 # fallback without Segoe Fluent Icons draw emoji, which render as empty squares without it.

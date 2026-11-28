@@ -50,6 +50,7 @@ if ($PSVersionTable.PSEdition -eq 'Core') {
 }
 # Vendor forks are outside the workspace. rnnoise2: its AVX2-vs-scalar kernel test and the upstream
 # reference test need x86_64. silero_vad: the port against onnxruntime's output.
+Gate 'test nnnoiseless (release)' { cargo test --release --manifest-path crates/vendor/nnnoiseless/Cargo.toml }
 Gate 'test rnnoise2 (release)' { cargo test --release --manifest-path crates/vendor/rnnoise2/Cargo.toml }
 Gate 'test silero_vad (release)' { cargo test --release --manifest-path crates/vendor/silero_vad/Cargo.toml }
 # deep_filter: the f16 weight conversion (kernels picked, output close to f32). Standalone it builds

@@ -41,7 +41,6 @@ pub(super) struct VoiceNet {
   pub(super) state: VoiceModel,
   pub(super) input: FrameInput,
   frame: [f32; FRAME_SIZE],
-  scratch: [f32; FRAME_SIZE],
 }
 
 /// The 2017 network (`out_net`, `ClickRescue`) or RNNoise 0.2 (`in_net`).
@@ -86,7 +85,7 @@ impl VoiceNet {
   }
 
   fn with_model(state: VoiceModel) -> Self {
-    Self { state, input: FrameInput::new(FRAME_SIZE, FRAME_SIZE), frame: [0.0; FRAME_SIZE], scratch: [0.0; FRAME_SIZE] }
+    Self { state, input: FrameInput::new(FRAME_SIZE, FRAME_SIZE), frame: [0.0; FRAME_SIZE] }
   }
 
   /// Open / keep thresholds of the raw-input `vad` for this network's probability.
@@ -107,7 +106,7 @@ impl VoiceNet {
       }
       self.input.advance();
       let prob = match &mut self.state {
-        VoiceModel::Old(state) => state.process_frame(&mut self.scratch, &self.frame),
+        VoiceModel::Old(state) => state.voice_probability(&self.frame),
         VoiceModel::New(state) => state.voice_probability(&self.frame),
       };
       on_prob(prob);
