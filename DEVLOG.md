@@ -4236,3 +4236,26 @@ any of the 26386 voiceless blocks. Share of the voice sections where the key fir
   opener uses 0.15, where both hear about as much (89.2 / 87.2 %).
 - The scratch test stays in the git-ignored `test_data/private/models/firered/firered_report.rs`. Its
   header says how to include it again.
+
+### Follow-ups (2026-11-28)
+
+- **Vendored `nnnoiseless` VAD-only pass (`crates/vendor/nnnoiseless`):** `out_net` and `ClickRescue`'s
+  detector only read the 2017 RNNoise voice probability and discarded the denoised audio. Added
+  `DenoiseState::voice_probability` (`RnnState::compute_vad`: runs only `input_dense`, `vad_gru`,
+  `vad_output`, skipping `noise_gru` / `denoise_gru` / `denoise_output` — 95 % of the RNN MACs — plus
+  `pitch_filter`, `apply_gain` and iFFT synthesis). Bit-identical (`voice_probability_matches_process_frame`,
+  zero `unsafe`). Measured on Ryzen 7 9800X3D (median of 3 `cpu_breakdown_report` runs):
+  - `out_net (RNNoise 2017 VAD)`: `0.27 -> 0.15 %` of a core (`-44 %`).
+  - Whole denoiser: RNNoise speech `0.68 -> 0.56 %` (`-18 %`), keys only `0.67 -> 0.59 %`; DFN3 speech
+    `3.10 -> 2.88 %` (`-0.22 %` of a core, `-7 %`, matching 2C's CPU saving with zero voice loss).
+- **Stale cached echo delay (`DelayEstimator`, `d772d96`):** an unverified cached delay now needs
+  `CONFIRM_FIRST` (2) agreeing windows to move, same as a fresh lock, instead of `CONFIRM_SWITCH` (3);
+  once verified by one agreeing window in the session it keeps 3. Dropping the cached delay on `ERLE ~ 0`
+  was rejected after checking all 20 locked captures: 5 valid speaker captures (`205013`, `210655`,
+  `115931`, `124950`, `125717`) keep linear `erle_db < 1.0 dB` for 11-60 s.
+- **DNSMOS alignment (`d772d96`) & `20261109-205013` replay:** slicing `&out[lag..]` before
+  `dnsmos.score_48k` removes the spurious `-0.04..-0.24` SIG drop on `auto + lookahead` (all 9 cells now
+  within `±0.00..0.03` SIG; RNNoise -20/0 `3.18` vs `3.18`). Replaying `20261109-205013` from
+  `04_after_aec.wav` (`SIG 2.48`) with Step 4 raises learned gain `+0.0 -> +19.1 dB` (`SIG 2.10, OVRL 1.81`
+  vs live `1.97 / 1.68`; the remaining SIG drop is AEC3 distortion already in `04_after_aec.wav` when
+  `aec.set_mic_gain_db` had no learned level).
