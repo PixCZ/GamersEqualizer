@@ -22,6 +22,7 @@ use tract_onnx_23::tract_core::ops::einsum::EinSum;
 use tract_onnx_23::tract_core::ops::gru_seq::GruSeq;
 use tract_onnx_23::tract_core::ops::konst::Const;
 use tract_onnx_23::tract_core::ops::math::add;
+use tract_onnx_23::tract_core::ops::scan::Scan;
 use tract_onnx_23::tract_core::tract_linalg::element_wise::ElementWise;
 use tract_onnx_23::tract_core::tract_linalg::routines::Func;
 
@@ -158,6 +159,8 @@ impl DpdfEngine {
       .with_input_fact(1, f32::fact([size]).into())?
       .into_typed()?
       .into_decluttered()?;
+    let mut model = model;
+    seed_grus_every_call(&mut model);
     Ok((model, init_state))
   }
 
@@ -265,6 +268,21 @@ impl DpdfEngine {
       *o = 0.0;
     }
     Ok(())
+  }
+}
+
+/// tract runs ONNX GRUs as streams: their hidden state stays in the session and `initial_h`
+/// seeds only the first call. DPDFNet's four GRUs run across frequency inside one frame and
+/// must start from `initial_h` on every call (the recurrent state over time is the model's own
+/// `state` input); carried over, each frame started from the last one's top band and the model
+/// cut the first ~150 ms of a word after a pause by 10-35 dB (`test_reset_matches_a_fresh_engine`).
+fn seed_grus_every_call(model: &mut TypedModel) {
+  for node in model.nodes.iter_mut() {
+    if let Some(gru) = node.op_as::<GruSeq>() {
+      node.op = Box::new(GruSeq { reset_every_turn: true, ..gru.clone() });
+    } else if let Some(scan) = node.op_as::<Scan>() {
+      node.op = Box::new(Scan { reset_every_turn: true, ..scan.clone() });
+    }
   }
 }
 
@@ -639,6 +657,26 @@ mod tests {
     assert!(diff > 0.0, "f16 output is bit-identical: weights were not converted");
     let below_db = 10.0 * (signal / diff).log10();
     assert!(below_db > 30.0, "f16 output only {below_db:.1} dB below the signal");
+  }
+
+  /// A cold reset leaves nothing of the audio before: the output equals a fresh engine's, bit
+  /// for bit. Fails while tract carries a GRU's hidden state across calls (`seed_grus_every_call`).
+  #[test]
+  fn test_reset_matches_a_fresh_engine() {
+    let mut reader =
+      hound::WavReader::open(concat!(env!("CARGO_MANIFEST_DIR"), "/../../test_data/denoise/speech_clean.wav")).unwrap();
+    let speech: Vec<f32> = reader.samples::<i16>().take(2 * 48_000).map(|s| s.unwrap() as f32 / 32768.0).collect();
+    let (before, after) = speech.split_at(48_000);
+    let run = |engine: &mut DpdfEngine, audio: &[f32]| {
+      let mut x = audio.to_vec();
+      x.chunks_mut(HOP).for_each(|b| engine.process(b, None));
+      x
+    };
+    let mut used = DpdfEngine::try_load(false).unwrap();
+    run(&mut used, before);
+    used.reset();
+    let mut fresh = DpdfEngine::try_load(false).unwrap();
+    assert_eq!(run(&mut used, after), run(&mut fresh, after));
   }
 
   /// Graph optimizations (`project_gru_seqs`, `normalize_const_strides`, `FastGruSeq64`) stay

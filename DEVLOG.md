@@ -4414,3 +4414,38 @@ rank-check `If_53` node with `then_branch`), with DFN3 using our shipped `-20 / 
   `tract 0.23.11` (`0.93 %` vs `2.08 %` of a core). GTCRN also has no VAD head (cannot replace
   `rnnoise2`, `nnnoiseless`, or `silero_vad` in detector roles) and its 32 ms window + 16 kHz
   resampling rules it out for sidetone. Worth revisiting only if a native 48 kHz checkpoint appears.
+
+## Milestone 74: DPDFNet's GRUs carried state between frames (2026-11-28)
+
+**Found by** the gamer chain test run with DPDFNet as well as DFN3: a word after a 400 ms pause lost
+12.1 dB of its first 30 ms (DFN3 1.5 dB). Without the chain it was the same, worse over digital
+silence (10-35 dB lost over the first ~150 ms of a word) and at every input level.
+
+**Cause.** tract runs ONNX GRUs as streams: `GruSeq` (and the `Scan` it replaces) keeps its hidden
+state in the session and uses `initial_h` only on the first call (`reset_every_turn: false`, set by
+tract-onnx's GRU). DPDFNet's four bidirectional GRUs run across frequency inside one frame, and
+the state over time is the model's own `state` input, so every frame after the first started its
+frequency sweep from the last frame's top band. Found by checking the port against onnxruntime on
+the same spectra: one call from any state matches to 1e-5, but the state handed on diverges from
+frame 1, and a runner spawned fresh per frame matches again. The graph rewrites and the f16
+weights were not involved. DFN3 relies on that stream behaviour (its fork keeps the network state
+in tract), so it stays as it was.
+
+**Fix.** `seed_grus_every_call` sets `reset_every_turn` on every `GruSeq` / `Scan` of DPDFNet's
+graph in `load_decluttered`. Since then the port follows onnxruntime frame by frame. Regression test:
+`test_reset_matches_a_fresh_engine` (a cold reset left the GRU carry behind; it fails without the fix).
+
+| DPDFNet                                       | Before         | After           |
+| --------------------------------------------- | -------------- | --------------- |
+| Gamer chain, worst word onset cut             | 12.1 dB        | 3.7 dB          |
+| Quiet voice (-58 dBFS), level kept            | -2.7 dB        | -0.1 dB         |
+| Hammered clicks, frames lost > 15 dB          | 1.4 %          | 0.7 %           |
+
+CPU is unchanged (`cpu_breakdown_report`, median of 3, AVX-512, f16, % of a core): DPDFNet alone
+6.94, the denoiser with DPDFNet 7.75 on speech (7.67 before the fix, within the spread of a run) and
+7.67 on keys. Against 0.4.2 (10.30) that is -25 %, the figure in the release notes.
+
+Every other DPDFNet test passes unchanged; its thresholds and the SIGMOS / near-pause numbers in
+earlier milestones were measured on the faulty port and are stale. Tests that ran only with DFN3
+now run with DPDFNet too: switching back to the model, the quiet voice with pre-gain (which applies
+to DFN3 only), hammered clicks (no click rescue for DPDFNet) and the gamer chain.

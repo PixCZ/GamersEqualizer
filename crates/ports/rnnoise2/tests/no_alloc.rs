@@ -16,8 +16,7 @@ thread_local! {
   static COUNTING: Cell<bool> = const { Cell::new(false) };
 }
 
-// SAFETY-free wrapper: delegates to `System`; `GlobalAlloc` itself is an unsafe trait.
-#[allow(unsafe_code, reason = "a counting global allocator needs the unsafe GlobalAlloc trait")]
+// SAFETY: every method only counts and passes its arguments unchanged to `System`.
 unsafe impl GlobalAlloc for Counting {
   unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
     if COUNTING.with(Cell::get) {

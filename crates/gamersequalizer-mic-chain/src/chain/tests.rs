@@ -285,15 +285,27 @@ fn test_whole_chain_output_stays_the_same() {
 /// every word onset must reach the output one chain latency later, not cut against the word.
 #[test]
 fn test_gamer_chain_output_and_word_onsets_stay_the_same() {
-  use crate::ai_denoiser::tests::read_wav_48k;
-  const SECONDS: usize = 8;
-  const ECHO_DELAY: usize = 960;
   // G1 (2026-11-24): first values. G2 (2026-11-24): the mic volume no longer applies after the
   // leveler, so seconds 1-4 rose by (1 / 0.3)^2 and 5-7 by (1 / 0.5)^2, nothing else moved.
   // G3 (2026-11-28): behind `AecState::Locked` the leveler also hears speech through Silero
   // (`AEC_LEVEL_SOFT_PROB`), so second 7 learns a softer syllable AEC3 hid from `in_net` (+0.17 dB)
   // and second 6 moves by -0.001 dB.
-  const EXPECTED: [f64; SECONDS] = [0.0034573, 54.917, 33.046, 47.605, 102.05, 170.05, 56.160, 60.175];
+  gamer_chain(DenoiseModel::DeepFilterNet, [0.0034573, 54.917, 33.046, 47.605, 102.05, 170.05, 56.160, 60.175]);
+}
+
+/// The same with DPDFNet, the strongest model.
+#[test]
+fn test_gamer_chain_with_dpdfnet_output_and_word_onsets_stay_the_same() {
+  // G1 (2026-11-28): first values.
+  gamer_chain(DenoiseModel::DpdfNet, [3.8103e-5, 59.258, 31.938, 45.497, 101.42, 175.36, 60.220, 56.097]);
+}
+
+const GAMER_SECONDS: usize = 8;
+
+fn gamer_chain(model: DenoiseModel, expected: [f64; GAMER_SECONDS]) {
+  use crate::ai_denoiser::tests::read_wav_48k;
+  const SECONDS: usize = GAMER_SECONDS;
+  const ECHO_DELAY: usize = 960;
   // Onset cut measured -2.0 .. +3.5 dB; a gate or model opening 10-30 ms late cuts tens of dB.
   const MAX_ONSET_CUT_DB: f32 = 6.0;
   let speech = read_wav_48k("speech_clean.wav");
@@ -315,14 +327,14 @@ fn test_gamer_chain_output_and_word_onsets_stay_the_same() {
     band(FilterType::Peaking, 3000.0, 3.0, 1.2, 12),
     band(FilterType::LowPass, 12000.0, 0.0, 0.707, 24),
   ];
-  let mut p = chain_with_reference("gamer", &reference);
+  let mut p = chain_with_reference(&format!("gamer_{model:?}"), &reference);
   p.test_overrides = None;
-  p.ai_denoiser.set_model(DenoiseModel::DeepFilterNet);
+  p.ai_denoiser.set_model(model);
   {
     let h = p.shm_header().expect("mapping");
     let r = Ordering::Relaxed;
     h.aec_cached_delay_samples.store(ECHO_DELAY as u32, r);
-    h.denoise_model.store(DenoiseModel::DeepFilterNet.to_u32(), r);
+    h.denoise_model.store(model.to_u32(), r);
     h.ai_voice_strength_permille.store(750, r);
     h.noise_gate_threshold_db.store(0, r);
     h.mic_leveler_enabled.store(true, r);
@@ -357,7 +369,7 @@ fn test_gamer_chain_output_and_word_onsets_stay_the_same() {
     energy[k / 100] += out.iter().map(|&s| f64::from(s) * f64::from(s)).sum::<f64>();
     out_all[k * FRAME_480..(k + 1) * FRAME_480].copy_from_slice(&out);
   }
-  eprintln!("energy per second: {energy:?}");
+  eprintln!("{model:?} energy per second: {energy:?}");
 
   // Each word after the first second (leveler and model warmed up), found in the clean speech: its
   // first 30 ms against the 100 ms after them, on the input and one chain latency later on the
@@ -376,12 +388,17 @@ fn test_gamer_chain_output_and_word_onsets_stay_the_same() {
     let g = f + lag;
     let shape_out = max_of(&frame_out, g..g + 3) - max_of(&frame_out, g + 3..g + 13);
     let cut = shape_in - shape_out;
-    assert!(cut <= MAX_ONSET_CUT_DB, "word at {:.2} s: onset cut {cut:.1} dB (lag {lag} blocks)", f as f32 / 100.0);
+    eprintln!("{model:?} word at {:.2} s: onset cut {cut:.1} dB", f as f32 / 100.0);
+    assert!(
+      cut <= MAX_ONSET_CUT_DB,
+      "{model:?} word at {:.2} s: onset cut {cut:.1} dB (lag {lag} blocks)",
+      f as f32 / 100.0
+    );
     words += 1;
   }
-  assert!(words >= 5, "only {words} word onsets found");
-  for (second, (got, want)) in energy.iter().zip(EXPECTED).enumerate() {
-    assert!((got - want).abs() <= 1e-3 * want.abs().max(1e-6), "second {second}: {got} vs {want}");
+  assert!(words >= 5, "{model:?}: only {words} word onsets found");
+  for (second, (got, want)) in energy.iter().zip(expected).enumerate() {
+    assert!((got - want).abs() <= 1e-3 * want.abs().max(1e-6), "{model:?} second {second}: {got} vs {want}");
   }
 }
 

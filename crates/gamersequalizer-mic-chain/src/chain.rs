@@ -461,7 +461,9 @@ impl MicChain {
     }
     self.block_counter = self.block_counter.wrapping_add(1);
     if self.block_counter.is_multiple_of(TELEMETRY_EVERY_BLOCKS) {
-      if self.load.end_window(self.ai_denoiser.active_model().is_heavy()) {
+      // Not in tests: they run on any CPU and in debug builds, where the swap would depend on the
+      // machine's speed (DPDFNet is slower than real time in debug). `DspLoad` is tested alone.
+      if self.load.end_window(self.ai_denoiser.active_model().is_heavy()) && !cfg!(test) {
         self.ai_denoiser.fall_back_overloaded();
       }
       if self.publishes {

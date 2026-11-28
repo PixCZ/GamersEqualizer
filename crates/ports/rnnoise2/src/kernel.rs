@@ -16,11 +16,6 @@
 //! bit-identically. AVX2 uses `madd_epi16` (i16 products added pairwise in i32, exact), not
 //! `maddubs_epi16` (saturates to i16), which is why upstream's AVX2 build differs from its generic C.
 
-#![allow(
-  unsafe_code,
-  reason = "SIMD intrinsics need unsafe for raw-pointer loads/stores and calls into target_feature fns"
-)]
-
 /// Input groups of 4 (`MAX_INPUTS / 4` of `nnet.rs`: 384 inputs).
 pub(crate) const MAX_GROUPS: usize = 96;
 /// Largest output count (a GRU's 3 x 384 gates).

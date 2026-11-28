@@ -2,8 +2,6 @@
 //! 8-way unrolled scalar fallback. Covers STFT, all 4 Conv1d layers, the LSTM and the 48 kHz
 //! decimator (~100 % of Silero VAD's multiply-adds).
 
-#![allow(unsafe_code, reason = "AVX2+FMA intrinsics require unsafe for raw-pointer loads and target_feature calls")]
-
 #[inline]
 pub(crate) fn dot(a: &[f32], b: &[f32]) -> f32 {
   #[cfg(target_arch = "x86_64")]
@@ -29,6 +27,9 @@ pub(crate) fn dot_scalar(a: &[f32], b: &[f32]) -> f32 {
   acc.iter().sum::<f32>() + tail
 }
 
+/// # Safety
+///
+/// The CPU must support AVX2 and FMA. Reads stay within the shorter slice.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,fma")]
 unsafe fn dot_avx2_fma(a: &[f32], b: &[f32]) -> f32 {

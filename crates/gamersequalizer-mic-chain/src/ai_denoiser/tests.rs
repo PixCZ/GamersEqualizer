@@ -512,31 +512,33 @@ fn test_deepfilter_reset_keeps_the_network_state() {
 }
 
 /// Regression: DeepFilterNet keeps its lookahead frames while another model runs, and the switch
-/// back played them (about 40 ms of the speech from before).
+/// back played them (about 40 ms of the speech from before). DPDFNet holds 4 hops of lookahead.
 #[test]
-fn test_switch_back_to_deepfilter_plays_nothing_from_before() {
+fn test_switch_back_to_a_heavy_model_plays_nothing_from_before() {
   let (clean, _) = speech_over_keyboard(-20.0, 0.0);
-  let mut isolator = AiVoiceIsolator::new();
-  isolator.set_gate_threshold_db(GATE_OFF_DB - 1.0); // gate off: everything left would be heard
-  isolator.set_model(DenoiseModel::DeepFilterNet);
-  let mut speech = clean.clone();
-  let mut loud_blocks = 0;
-  for b in speech.chunks_mut(480) {
-    loud_blocks += usize::from(rms(b) > 0.03);
-    isolator.process_samples(b);
-    if loud_blocks >= 30 {
-      break;
+  for model in [DenoiseModel::DeepFilterNet, DenoiseModel::DpdfNet] {
+    let mut isolator = AiVoiceIsolator::new();
+    isolator.set_gate_threshold_db(GATE_OFF_DB - 1.0); // gate off: everything left would be heard
+    isolator.set_model(model);
+    let mut speech = clean.clone();
+    let mut loud_blocks = 0;
+    for b in speech.chunks_mut(480) {
+      loud_blocks += usize::from(rms(b) > 0.03);
+      isolator.process_samples(b);
+      if loud_blocks >= 30 {
+        break;
+      }
     }
+    assert_eq!(isolator.active_model(), model, "load error: {:?} {:?}", isolator.df_error, isolator.dpdf_error);
+    isolator.set_model(DenoiseModel::RnNoise);
+    vec![0.0f32; 48_000].chunks_mut(480).for_each(|b| isolator.process_samples(b));
+    isolator.set_model(model);
+    let mut silence = vec![0.0f32; 48_000];
+    silence.chunks_mut(441).for_each(|b| isolator.process_samples(b));
+    assert_eq!(isolator.active_model(), model);
+    let peak = silence.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+    assert!(peak < 1e-4, "{model:?}: audio from before the switch, peak {:.1} dBFS", db(peak));
   }
-  assert_eq!(isolator.active_model(), DenoiseModel::DeepFilterNet, "load error: {:?}", isolator.df_error);
-  isolator.set_model(DenoiseModel::RnNoise);
-  vec![0.0f32; 48_000].chunks_mut(480).for_each(|b| isolator.process_samples(b));
-  isolator.set_model(DenoiseModel::DeepFilterNet);
-  let mut silence = vec![0.0f32; 48_000];
-  silence.chunks_mut(441).for_each(|b| isolator.process_samples(b));
-  assert_eq!(isolator.active_model(), DenoiseModel::DeepFilterNet);
-  let peak = silence.iter().fold(0.0f32, |m, s| m.max(s.abs()));
-  assert!(peak < 1e-4, "audio from before the switch, peak {:.1} dBFS", db(peak));
 }
 
 /// With the leveler off nobody reads the detector: the off state runs no network, and hears
@@ -1057,22 +1059,28 @@ fn in_net_probs(x: &[f32]) -> Vec<f32> {
 /// Regression (2026-11-09): DeepFilterNet cut a voice quieter than about -52 dBFS by 30-45 dB
 /// (studio speech at -58 dBFS: -43 dB); the leveler's boost as pre-gain brings it back.
 #[test]
-fn test_deepfilter_keeps_a_quiet_voice_with_pre_gain() {
+fn test_heavy_models_keep_a_quiet_voice_with_pre_gain() {
   let quiet = scale_to_db(&read_wav_48k("speech_clean.wav"), -58.0);
-  let kept_db = |pre_gain_db: f32| {
-    let mut isolator = AiVoiceIsolator::new();
-    isolator.set_model(DenoiseModel::DeepFilterNet);
-    isolator.set_gate_threshold_db(GATE_AUTO_LOOKAHEAD);
-    isolator.set_pre_gain_db(pre_gain_db);
-    let mut out = quiet.clone();
-    for block in out.chunks_mut(480) {
-      isolator.process_samples(block);
-    }
-    let lead = latency_samples(DenoiseModel::DeepFilterNet) + lookahead_samples(DenoiseModel::DeepFilterNet);
-    db(rms(&out[lead..])) - db(rms(&quiet[..quiet.len() - lead]))
-  };
-  assert!(kept_db(24.0) > -6.0, "voice changed by {:.1} dB with the pre-gain", kept_db(24.0));
-  assert!(kept_db(f32::NAN) == kept_db(0.0), "NaN counts as no gain");
+  // The pre-gain applies to DFN3 only; DPDFNet must keep the quiet voice without it.
+  for model in [DenoiseModel::DeepFilterNet, DenoiseModel::DpdfNet] {
+    let kept_db = |pre_gain_db: f32| {
+      let mut isolator = AiVoiceIsolator::new();
+      isolator.set_model(model);
+      isolator.set_gate_threshold_db(GATE_AUTO_LOOKAHEAD);
+      isolator.set_pre_gain_db(pre_gain_db);
+      let mut out = quiet.clone();
+      for block in out.chunks_mut(480) {
+        isolator.process_samples(block);
+      }
+      assert_eq!(isolator.active_model(), model);
+      let lead = latency_samples(model) + lookahead_samples(model);
+      db(rms(&out[lead..])) - db(rms(&quiet[..quiet.len() - lead]))
+    };
+    let (with, without) = (kept_db(24.0), kept_db(0.0));
+    eprintln!("{model:?} quiet voice: {with:.1} dB with the pre-gain, {without:.1} dB without");
+    assert!(with > -6.0, "{model:?}: voice changed by {with:.1} dB with the pre-gain");
+    assert!(kept_db(f32::NAN) == without, "{model:?}: NaN counts as no gain");
+  }
 }
 
 fn rms(x: &[f32]) -> f32 {
@@ -1178,7 +1186,7 @@ fn private_report() {
 }
 
 #[test]
-fn test_deepfilter_keeps_speech_under_hammered_mouse_clicks() {
+fn test_heavy_models_keep_speech_under_hammered_mouse_clicks() {
   // Regression: a mouse button hammered next to the mic (peaks -3 dBFS over a -30 dBFS voice)
   // made DFN3 cut the voice with each click: > 15 dB lost in 16 % of the frames with a click
   // (private voice), 5.5 % here. `ClickRescue` fills those in from RNNoise: 5.8 % / 1.4 %.
@@ -1190,6 +1198,10 @@ fn test_deepfilter_keeps_speech_under_hammered_mouse_clicks() {
   assert!(with.quality.soft_dropouts <= without.quality.soft_dropouts, "{with:?} vs {without:?}");
   // Pauses away from speech stay as clean: the rescue is armed only by a voice in DFN3's output.
   assert!(with.quality.far_suppression_db > without.quality.far_suppression_db - 3.0, "{with:?} vs {without:?}");
+  // DPDFNet keeps the syllables on its own (no rescue runs for it): the same bound without help.
+  let dpdf = run_clicks(DenoiseModel::DpdfNet, 0.75, GATE_AUTO_LOOKAHEAD, false, &clean, &clicks, &mixed);
+  eprintln!("DPDFNet hammered clicks: {dpdf:?}");
+  assert!(dpdf.lost15 < 0.06 && dpdf.quality.soft_dropouts <= without.quality.soft_dropouts, "{dpdf:?}");
 }
 
 /// Mouse clicks right next to the mic over speech, per model / strength / gate: soft% / loud%

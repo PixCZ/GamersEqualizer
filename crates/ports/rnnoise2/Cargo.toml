@@ -39,20 +39,5 @@ required-features = ["little"]
 name = "report"
 required-features = ["little"]
 
-# Excluded from the workspace, so the workspace lints are copied here (.claude/rules/code-style.md).
-[lints.rust]
-unsafe_code = "deny"
-unused_must_use = "deny"
-
-[lints.clippy]
-unwrap_used = "deny"
-expect_used = "deny"
-panic = "deny"
-todo = "deny"
-unimplemented = "deny"
-indexing_slicing = "warn"
-await_holding_lock = "deny"
-let_underscore_future = "deny"
-clone_on_copy = "deny"
-needless_return = "deny"
-redundant_field_names = "deny"
+[lints]
+workspace = true
