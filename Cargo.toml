@@ -4,9 +4,11 @@ members = [
     "crates/gamersequalizer-daemon",
     "crates/gamersequalizer-mic-chain",
     "crates/gamersequalizer-apo",
+    "crates/ports/rnnoise2",
+    "crates/ports/silero_vad",
 ]
 # Third-party forks, built only as dependencies of our crates (not linted as our code).
-exclude = ["crates/vendor/deep_filter", "crates/vendor/nnnoiseless", "crates/vendor/rnnoise2", "crates/vendor/silero_vad", "crates/vendor/egui-wgpu"]
+exclude = ["crates/vendor/deep_filter", "crates/vendor/nnnoiseless", "crates/vendor/egui-wgpu"]
 resolver = "2"
 
 [workspace.package]
@@ -101,6 +103,13 @@ incremental = false
 [profile.dev.package."*"]
 opt-level = 2
 debug-assertions = false
+
+# Pure-Rust DSP ports are workspace members, so `*` does not optimize them; keep their tests fast.
+[profile.dev.package.rnnoise2]
+opt-level = 2
+
+[profile.dev.package.silero_vad]
+opt-level = 2
 
 # The capture APO runs inside audiodg.exe: it is built with unwinding so its catch_unwind
 # guards turn a DSP panic into pass-through audio instead of killing system audio.

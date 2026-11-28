@@ -38,7 +38,8 @@ binary has **no network code**; latency of the microphone chain is measured and 
 | `crates/gamersequalizer-mic-chain/` | Microphone DSP chain (AEC, noise suppression, leveler), a plain library   |
 | `crates/gamersequalizer-apo/`       | The APO DLL: COM object, mic / output / stream processors; probe examples |
 | `crates/gamersequalizer-daemon/`    | `gamersequalizer.exe`: service loop and window (see below)                |
-| `crates/vendor/`                    | Forks: DeepFilterNet, RNNoise, Silero VAD, egui-wgpu; outside our lints   |
+| `crates/ports/`                     | Our pure-Rust ports of upstream models (`rnnoise2`, `silero_vad`)         |
+| `crates/vendor/`                    | Third-party forks (`deep_filter`, `nnnoiseless`, `egui-wgpu`); unlinted   |
 | `crates/build-support/`             | Version info shared by the build scripts                                  |
 | `scripts/`                          | Dev rebuild, packaging, signing, APO install / uninstall and its tests    |
 | `test_data/`                        | Test fixtures; `test_data/private/` is git-ignored (own recordings)       |

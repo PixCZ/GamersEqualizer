@@ -1,7 +1,7 @@
 # rnnoise2
 
 Pure-Rust port of RNNoise as of its 2024–2025 rewrite (the "0.2" network: conv1d + 3 GRU + skip
-connections, 32 bands) for the mic chain (`gamersequalizer-mic-vst`, `ai_denoiser.rs`). Forked
+connections, 32 bands) for the mic chain (`gamersequalizer-mic-chain`, `ai_denoiser`). Forked
 from nnnoiseless 0.5.2, which implements the 2017 network. No C, no FFI. The spec
 (`docs/rnnoise-0.2-port.md`) was removed from the repo with the working reports; see git history.
 
@@ -54,8 +54,8 @@ weights are borrowed from the embedded blob.
 | `src/denoise.rs` | `denoise.c`                                         | per-frame pipeline, HP biquad, FFT (rustfft), pitch filter, synthesis                              |
 | `tests/`         |                                                     | `reference.rs` (6.2, 6.4 latency), `no_alloc.rs`, `report.rs` (6.3, 6.4 bench, ignored)            |
 
-Tests: `cargo test --manifest-path crates/vendor/rnnoise2/Cargo.toml` (about 15 s unoptimized;
-add `--release` for under a second). Reports: `... --release --test report -- --ignored --nocapture --test-threads=1`.
+Tests: `cargo test -p rnnoise2` (fast: `[profile.dev.package.rnnoise2]` builds at `opt-level = 2`).
+Reports: `cargo test -p rnnoise2 --release --test report -- --ignored --nocapture --test-threads=1`.
 
 ## Origin
 

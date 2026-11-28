@@ -4342,3 +4342,75 @@ alone in another test:
   length 1; `GruSeq` should project from a smaller hidden size than 64, pass `packing: *packing`
   instead of 0 and keep its scratch buffers between calls and steps; AMD `avx512_mmv_f32` should not
   pick `128x1` when m 192 wastes a third of the rows (`64x1` is 43 µs faster there).
+
+#### `crates/ports/` split, `silero_vad` AVX2+FMA, `nnnoiseless` on `realfft`, `deep_filter` silence NaN guard
+
+- Moved our two pure-Rust ports (`rnnoise2`, `silero_vad`) from `crates/vendor/` to `crates/ports/`
+  and into `[workspace] members` (with `opt-level = 2` in `dev` so workspace tests stay fast),
+  leaving only third-party forks (`deep_filter`, `nnnoiseless`, `egui-wgpu`) in `crates/vendor/`.
+  `check.ps1` and `release.yml` pass `--target-dir target` to the two excluded vendor test runs,
+  removing ~2.7 GB of duplicate `crates/vendor/*/target` trees and two extra `Cargo.lock` files.
+- `silero_vad`: added runtime-dispatched AVX2+FMA `dot` (`crates/ports/silero_vad/src/dot.rs`).
+  Cost with the 48 kHz front end dropped from 0.16 % to 0.10 % of a core (-37.5 %; max diff vs
+  onnxruntime 1.19e-6).
+- `nnnoiseless`: replaced `easyfft` + `once_cell` with `realfft` + `std::sync::OnceLock` and a
+  preallocated scratch buffer on `DenoiseFeatures`, removing `easyfft`, `generic_singleton`,
+  `anymap3`, `array-init` and `parking_lot 0.12` from the APO DLL.
+- `deep_filter`: clamped `band_unit_norm{,_t}` smoothing state at `1e-30` (prevents `0 / 0 = NaN`
+  after ~78 s of digital silence under FTZ and x86 subnormal slowdowns), added `DfTract::reset`
+  (fresh tract `SimpleState` via `plan().spawn()`, clearing both rolling spectrogram buffers and
+  overlap-add memory while keeping learned room normalization so wake-from-sleep does not dip),
+  and dropped unused `logging.rs` (`crossbeam-channel`).
+
+#### GTCRN offline test (`gtcrn_simple.onnx`, 16 kHz, 523 KB)
+
+Tested `gtcrn_simple.onnx` (48k params, 33 MMAC/s, 16 kHz, 512-pt STFT / 256 hop = 16 ms, sqrt-Hann
+window, from `sherpa-onnx` / `Xiaobin-Rong/gtcrn`, DNS3 checkpoint) in `tract 0.23.11` (`--release`,
+Ryzen 7 9800X3D) against `nnnoiseless` (RNNoise 2017) and stock-threshold `DeepFilterNet 3` (`f16`).
+All 48 kHz <-> 16 kHz conversions used an anti-aliased windowed-sinc resampler.
+
+CPU in `tract 0.23.11` (668 optimized nodes, 16 ms hop):
+
+| Model                 | Band   | Size   | CPU (% of a core) | Notes                                            |
+| --------------------- | ------ | ------ | ----------------- | ------------------------------------------------ |
+| RNNoise (nnnoiseless) | 48 kHz | 86 KB  | 0.27 %            | 10 ms frame, hand-written Rust                   |
+| DeepFilterNet 3 (f16) | 48 kHz | 7.8 MB | 0.93 %            | 10 ms hop, `tract 0.23.11` + `f16_weights`       |
+| GTCRN (`tract` f32)   | 16 kHz | 523 KB | 1.90-2.08 %       | 16 ms hop; `f16_weights` saves 1.5 KB (2.22 %)   |
+
+Op-level profile of GTCRN in `tract 0.23.11` (303.9 µs / 16 ms frame = 1.90 % of a core):
+`GruSeq` (8 ops, 90.1 µs / 29.7 % — the same small-hidden `GruSeq` allocation/repacking overhead
+seen in DPDFNet), `OptMatMul` (57 ops, 39.9 µs), `OptMatMulPack` (55 ops, 18.2 µs), `Slice` (64 ops,
+15.6 µs), `GT` (15 ops, 14.8 µs), `GruEpilogue` (10 ops, 14.5 µs), `IntoShape` (92 ops, 13.3 µs).
+A hand-written pure-Rust port (~48k params) would avoid the 668-node tract overhead (~0.2-0.3 % of a
+core expected), whereas stock `tract` runs it 2x slower than DFN3 `f16`.
+
+Quality on `test_data/denoise/speech_clean.wav` and `1-137-A-32.wav` (mechanical keys). Keys-only
+RMS suppression: GTCRN 15.2 dB, RNNoise 19.6 dB, DFN3 28.8 dB (GTCRN leaves a ~-54 dBFS residual
+floor on isolated keys instead of hard-gating). DNSMOS P.835 (`SIG / BAK / OVRL`, 16 kHz):
+
+| Scenario            | Raw                | RNNoise            | GTCRN              | DFN3 (stock thr.)  |
+| ------------------- | ------------------ | ------------------ | ------------------ | ------------------ |
+| Speech + keys       | 3.33 / 2.12 / 2.51 | 2.93 / 3.10 / 2.67 | 2.94 / 3.99 / 3.10 | 2.20 / 3.06 / 2.05 |
+| Speech + white hiss | 3.24 / 2.03 / 2.30 | 3.22 / 3.62 / 3.21 | 3.05 / 4.00 / 3.21 | 2.84 / 3.80 / 2.94 |
+| Clean speech        | 3.52 / 4.16 / 3.77 | 3.54 / 4.17 / 3.79 | 3.56 / 4.20 / 3.83 | 3.43 / 4.13 / 3.66 |
+
+Same clips rated at full 48 kHz with Microsoft's **SIGMOS** (`microsoft/SIG-Challenge`,
+`model-sigmos_1697718653_41d092e8-epo-200.onnx`, run in `tract 0.23.11` after replacing its single
+rank-check `If_53` node with `then_branch`), with DFN3 using our shipped `-20 / 25 dB` thresholds
+(`COL / DISC / NOISE / SIG / OVRL`):
+
+| Scenario            | Raw                              | RNNoise (48 kHz)                 | GTCRN (16k -> 48k)               | DFN3 (-20 / 25 dB)               |
+| ------------------- | -------------------------------- | -------------------------------- | -------------------------------- | -------------------------------- |
+| Speech + keys       | 3.01 / 2.96 / 2.34 / 1.97 / 1.99 | 3.60 / 3.60 / 3.61 / 2.95 / 2.60 | 3.31 / 3.15 / 3.36 / 3.23 / 2.87 | 3.86 / 3.67 / 4.18 / 3.47 / 2.99 |
+| Speech + white hiss | 3.11 / 4.70 / 1.03 / 3.11 / 1.62 | 2.37 / 2.82 / 1.80 / 2.44 / 1.71 | 2.83 / 3.21 / 3.60 / 2.65 / 2.22 | 3.59 / 4.07 / 4.18 / 3.35 / 3.03 |
+| Clean speech        | 4.03 / 4.20 / 4.49 / 3.79 / 3.39 | 3.99 / 4.02 / 4.46 / 4.05 / 3.61 | 4.34 / 4.11 / 4.50 / 4.38 / 3.99 | 3.94 / 3.95 / 4.27 / 3.81 / 3.35 |
+
+- Why GTCRN looks much better than RNNoise in GitHub benchmarks: on speech under keyboard noise or
+  hiss it beats RNNoise in both DNSMOS (`OVRL 3.10` vs `2.67`) and 48 kHz SIGMOS (`OVRL 2.87` vs
+  `2.60` on keys, `2.22` vs `1.71` on hiss).
+- Why not adopted for any role here: once DFN3 runs with our shipped `-20 / 25 dB` thresholds and
+  is scored at 48 kHz, DFN3 beats GTCRN on every noisy dimension (`COL 3.86` vs `3.31`, `NOISE 4.18`
+  vs `3.36`, `OVRL 2.99` vs `2.87` on keys; `3.03` vs `2.22` on hiss) while running **2x faster** in
+  `tract 0.23.11` (`0.93 %` vs `2.08 %` of a core). GTCRN also has no VAD head (cannot replace
+  `rnnoise2`, `nnnoiseless`, or `silero_vad` in detector roles) and its 32 ms window + 16 kHz
+  resampling rules it out for sidetone. Worth revisiting only if a native 48 kHz checkpoint appears.

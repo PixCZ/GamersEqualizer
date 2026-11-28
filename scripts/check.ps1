@@ -48,16 +48,11 @@ if ($PSVersionTable.PSEdition -eq 'Core') {
     powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'tests\apo-install.tests.ps1')
   }
 }
-# Vendor forks are outside the workspace. rnnoise2: its AVX2-vs-scalar kernel test and the upstream
-# reference test need x86_64. silero_vad: the port against onnxruntime's output.
-Gate 'test nnnoiseless (release)' { cargo test --release --manifest-path crates/vendor/nnnoiseless/Cargo.toml }
-Gate 'test rnnoise2 (release)' { cargo test --release --manifest-path crates/vendor/rnnoise2/Cargo.toml }
-Gate 'test silero_vad (release)' { cargo test --release --manifest-path crates/vendor/silero_vad/Cargo.toml }
-# deep_filter: the f16 weight conversion (kernels picked, output close to f32). Standalone it builds
-# against tract from crates.io, not the workspace's patched one; the conversion is the same.
-Gate 'test deep_filter (release)' { cargo test --release --manifest-path crates/vendor/deep_filter/Cargo.toml --features tract,default-model }
-# Fails only on an error: warnings in the forked code are not ours to fix.
-Gate 'clippy rnnoise2' { cargo clippy --manifest-path crates/vendor/rnnoise2/Cargo.toml --all-targets }
+# Vendor forks are outside the workspace; share the root target dir so they don't build separate
+# multi-GB target/ trees inside crates/vendor/.
+Gate 'test nnnoiseless (release)' { cargo test --release --target-dir target --manifest-path crates/vendor/nnnoiseless/Cargo.toml }
+# deep_filter: the f16 weight conversion (kernels picked, output close to f32) and silence NaN guard.
+Gate 'test deep_filter (release)' { cargo test --release --target-dir target --manifest-path crates/vendor/deep_filter/Cargo.toml --features tract,default-model }
 
 Write-Host "`n=== CHECK SUMMARY ===" -ForegroundColor Cyan
 $summary | ForEach-Object { Write-Host $_ }

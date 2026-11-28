@@ -402,6 +402,7 @@ impl DfTract {
             self.rolling_spec_buf_y
                 .push_back(tensor0(0f32).broadcast_scalar_to_shape(&spec_shape)?);
         }
+        self.rolling_spec_buf_x.clear();
         for _ in 0..self.df_order.max(self.lookahead) {
             self.rolling_spec_buf_x
                 .push_back(tensor0(0f32).broadcast_scalar_to_shape(&spec_shape)?);
@@ -424,6 +425,18 @@ impl DfTract {
         self.cplx_buf = Tensor::zero::<f32>(&[ch, 1, self.nb_df, 2])?;
 
         Ok(())
+    }
+
+    /// Resets all recurrent, rolling spectrogram, and normalization states for a fresh stream.
+    pub fn reset(&mut self) -> Result<()> {
+        self.enc = self.enc.plan().spawn()?;
+        self.erb_dec = self.erb_dec.plan().spawn()?;
+        self.df_dec = self.df_dec.plan().spawn()?;
+        for state in &mut self.df_states {
+            state.reset();
+        }
+        self.skip_counter = 0;
+        self.init()
     }
 
     /// Process a FD sample and return the raw gains and DF coefs.

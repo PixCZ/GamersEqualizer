@@ -1,11 +1,13 @@
-//! Objective speech-quality scores for the reports, test-only (nothing here ships). Both are
+//! Objective speech-quality scores for the reports, test-only (nothing here ships). All three are
 //! Microsoft's and estimate listener ratings, 1-5:
 //! - DNSMOS P.835 (noise suppressors): SIG = the voice's distortion, BAK = the noise left,
 //!   OVRL = overall. Runs at 16 kHz, so it hears only up to 8 kHz.
+//! - SIGMOS P.804 (full-band 48 kHz speech quality): COL, DISC, LOUD, NOISE, REVERB, SIG, OVRL.
 //! - AECMOS 48 kHz (echo cancellers): the echo left, and every other degradation.
 //!
-//! Ports of `DNSMOS/dnsmos_local.py` and `AECMOS/AECMOS_local/aecmos.py` (© Microsoft Corporation,
-//! MIT: `test_data/quality/LICENSE-MIT-Microsoft`), checked against them
+//! Ports of `DNSMOS/dnsmos_local.py`, `ICASSP2024/sigmos/sigmos.py`, and
+//! `AECMOS/AECMOS_local/aecmos.py` (© Microsoft Corporation, MIT:
+//! `test_data/quality/LICENSE-MIT-Microsoft`), checked against them
 //! (`test_dnsmos_matches_the_python_original`, `test_aecmos_matches_the_python_original`).
 //! Models, sources and licences: `test_data/quality/README.md`.
 
@@ -13,7 +15,7 @@ use std::f64::consts::PI;
 use std::fmt;
 
 use rustfft::FftPlanner;
-use rustfft::num_complex::Complex64;
+use rustfft::num_complex::{Complex32, Complex64};
 use tract_onnx_23::pb::attribute_proto::AttributeType;
 use tract_onnx_23::pb::{AttributeProto, ModelProto};
 use tract_onnx_23::prelude::*;
@@ -22,6 +24,10 @@ const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../test_data/quality"
 /// DNSMOS rates 9.01 s at 16 kHz (upstream `INPUT_LENGTH`), one window per second.
 const DNSMOS_WINDOW: usize = 144_160;
 const DNSMOS_HOP: usize = 16_000;
+/// SIGMOS 48 kHz STFT: 20 ms window (960), 10 ms hop (480), 481 bins.
+const SIGMOS_DFT: usize = 960;
+const SIGMOS_HOP: usize = 480;
+const SIGMOS_BINS: usize = SIGMOS_DFT / 2 + 1;
 /// AECMOS: only the first 20 s count (upstream `max_len`).
 const AECMOS_MAX: usize = 20 * 48_000;
 const AECMOS_FFT: usize = 1536;
@@ -37,6 +43,21 @@ pub(crate) struct Dnsmos {
 pub(crate) struct DnsmosScore {
   pub sig: f32,
   pub bak: f32,
+  pub ovrl: f32,
+}
+
+pub(crate) struct Sigmos {
+  proto: ModelProto,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SigmosScore {
+  pub col: f32,
+  pub disc: f32,
+  pub loud: f32,
+  pub noise: f32,
+  pub reverb: f32,
+  pub sig: f32,
   pub ovrl: f32,
 }
 
@@ -106,6 +127,80 @@ impl Dnsmos {
   }
 }
 
+impl Sigmos {
+  pub(crate) fn load() -> Self {
+    let mut proto = tract_onnx_23::onnx().proto_model_for_path(format!("{DIR}/sigmos_48k_1697718653.onnx")).unwrap();
+    // Upstream's `If_53` checks whether the pooled tensor has trailing dim 1 and squeezes it
+    // (`[1, 640, 1] -> [1, 640]`). tract rejects `If` nodes whose branches differ in rank, so
+    // inline its `then_branch` directly (always taken for multi-frame clips).
+    let graph = proto.graph.as_mut().unwrap();
+    let pos = graph.node.iter().position(|n| n.op_type == "If").unwrap();
+    let if_node = graph.node.remove(pos);
+    let out_name = if_node.output[0].clone();
+    let mut injected = if_node.attribute.into_iter().find(|a| a.name == "then_branch").and_then(|a| a.g).unwrap().node;
+    if let Some(last) = injected.last_mut() {
+      last.output[0] = out_name;
+    }
+    for (k, node) in injected.into_iter().enumerate() {
+      graph.node.insert(pos + k, node);
+    }
+    Self { proto }
+  }
+
+  /// Scores a full-band 48 kHz clip (`sigmos.py` STFT + power-law compression `0.3`).
+  pub(crate) fn score_48k(&self, signal: &[f32]) -> SigmosScore {
+    assert!(!signal.is_empty(), "nothing to rate");
+    let last_frame = match signal.len() % SIGMOS_HOP {
+      0 => SIGMOS_HOP,
+      r => r,
+    };
+    let pad_left = SIGMOS_DFT - SIGMOS_HOP;
+    let pad_right = SIGMOS_DFT - last_frame;
+    let mut padded = Vec::with_capacity(pad_left + signal.len() + pad_right);
+    padded.resize(pad_left, 0.0f32);
+    padded.extend_from_slice(signal);
+    padded.resize(padded.len() + pad_right, 0.0f32);
+
+    let win: Vec<f32> =
+      (0..SIGMOS_DFT).map(|i| (0.5 * (1.0 - (2.0 * PI * i as f64 / SIGMOS_DFT as f64).cos())).sqrt() as f32).collect();
+    let frames = (padded.len() - SIGMOS_DFT) / SIGMOS_HOP + 1;
+    let fft = FftPlanner::<f32>::new().plan_fft_forward(SIGMOS_DFT);
+    let mut buf = vec![Complex32::default(); SIGMOS_DFT];
+    let mut feat = vec![0.0f32; 3 * frames * SIGMOS_BINS];
+    for t in 0..frames {
+      let start = t * SIGMOS_HOP;
+      for (b, (&s, &w)) in buf.iter_mut().zip(padded[start..start + SIGMOS_DFT].iter().zip(&win)) {
+        *b = Complex32::new(s * w, 0.0);
+      }
+      fft.process(&mut buf);
+      for (f, c) in buf.iter().take(SIGMOS_BINS).enumerate() {
+        let x2 = (c.re * c.re + c.im * c.im).max(1e-12);
+        let mag = x2.powf(0.15);
+        let scale = x2.powf(-0.35);
+        let idx = t * SIGMOS_BINS + f;
+        feat[idx] = mag;
+        feat[frames * SIGMOS_BINS + idx] = c.re * scale;
+        feat[2 * frames * SIGMOS_BINS + idx] = c.im * scale;
+      }
+    }
+
+    let plan = tract_onnx_23::onnx()
+      .model_for_proto_model(&self.proto)
+      .unwrap()
+      .with_input_fact(0, f32::fact([1, 3, frames, SIGMOS_BINS]).into())
+      .unwrap()
+      .into_optimized()
+      .unwrap()
+      .into_runnable()
+      .unwrap();
+    let inp = Tensor::from_shape(&[1, 3, frames, SIGMOS_BINS], &feat).unwrap();
+    let out = plan.run(tvec![inp.into()]).unwrap();
+    let scores = out[0].try_as_plain_ram().unwrap();
+    let s = scores.as_slice::<f32>().unwrap();
+    SigmosScore { col: s[0], disc: s[1], loud: s[2], noise: s[3], reverb: s[4], sig: s[5], ovrl: s[6] }
+  }
+}
+
 impl Aecmos {
   pub(crate) fn load() -> Self {
     let mut proto =
@@ -166,6 +261,16 @@ impl Aecmos {
 impl fmt::Display for DnsmosScore {
   fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
     write!(f, "SIG {:.2} BAK {:.2} OVRL {:.2}", self.sig, self.bak, self.ovrl)
+  }
+}
+
+impl fmt::Display for SigmosScore {
+  fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+    write!(
+      f,
+      "COL {:.2} DISC {:.2} LOUD {:.2} NOISE {:.2} REV {:.2} SIG {:.2} OVRL {:.2}",
+      self.col, self.disc, self.loud, self.noise, self.reverb, self.sig, self.ovrl
+    )
   }
 }
 
@@ -345,6 +450,26 @@ mod tests {
     let (c, n) = (dnsmos.score_48k(&clean), dnsmos.score_48k(&noisy));
     eprintln!("clean {c} | with keys {n}");
     assert!(c.bak > n.bak + 0.5 && c.ovrl > n.ovrl + 0.3, "clean {c} | with keys {n}");
+  }
+
+  /// Full-band 48 kHz SIGMOS on clean speech vs keyboard noise under the voice.
+  #[test]
+  fn test_sigmos_hears_keyboard_noise_at_48k() {
+    let clean = read_wav_48k("speech_clean.wav");
+    let keys: Vec<f32> = ["1-137-A-32.wav", "1-53501-A-32.wav", "1-61212-A-32.wav"]
+      .iter()
+      .flat_map(|f| read_wav_48k(f))
+      .cycle()
+      .take(clean.len())
+      .collect();
+    let noisy: Vec<f32> = clean.iter().zip(&keys).map(|(s, k)| s + 0.5 * k).collect();
+    let sigmos = Sigmos::load();
+    let (c, n) = (sigmos.score_48k(&clean), sigmos.score_48k(&noisy));
+    eprintln!("SIGMOS clean {c} | with keys {n}");
+    for score in [c.col, c.disc, c.loud, c.noise, c.reverb, c.sig, c.ovrl] {
+      assert!((1.0..=5.0).contains(&score), "out-of-range SIGMOS score: {c}");
+    }
+    assert!(c.noise > n.noise + 0.5 && c.ovrl > n.ovrl + 0.3, "clean {c} | with keys {n}");
   }
 
   /// The far end alone over `speech_clean.wav`'s echo: an untouched echo rates far worse than a

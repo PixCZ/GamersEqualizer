@@ -15,7 +15,7 @@ workspace = true
 # duck_sim example: reads and writes WAV files (already in the lock file via the mic chain).
 hound = "3.5"
 # duck_sim example: the same voice detector the APO runs on chat streams.
-silero_vad = { path = "../vendor/silero_vad" }
+silero_vad = { path = "../ports/silero_vad" }
 
 [[example]]
 name = "duck_sim"

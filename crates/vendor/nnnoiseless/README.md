@@ -19,6 +19,9 @@ call that returns the probability alone.
 
 - Library only: the CLI, the C API, the training scripts and the examples are left out, and with
   them the `bin` / `capi` features and their dependencies.
+- `realfft` + `std::sync::OnceLock` instead of `easyfft` + `once_cell`: preallocates the FFT plans
+  once and keeps the scratch buffer on `DenoiseFeatures`, removing `easyfft` / `generic_singleton`
+  / `anymap3` / `array-init` (and `parking_lot` in the APO DLL) from the real-time path.
 - `DenoiseState::voice_probability` (`denoise.rs`) and `RnnState::compute_vad` (`rnn.rs`): run the
   frame analysis, `input_dense`, `vad_gru` and `vad_output` only. They skip `noise_gru`,
   `denoise_gru` and `denoise_output` (95 % of the network's multiply-adds), the pitch filter, the

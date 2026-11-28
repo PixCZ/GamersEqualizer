@@ -72,5 +72,8 @@ impl DeepFilterEngine {
   pub(super) fn reset(&mut self) {
     self.input.clear();
     self.output.clear();
+    if let Err(e) = self.model.reset() {
+      log::warn!("[Denoise] DeepFilterNet reset failed: {e:#}");
+    }
   }
 }

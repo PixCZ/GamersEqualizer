@@ -5,7 +5,9 @@
 //!
 //! [`DenoiseState`]: struct.DenoiseState.html
 
-use once_cell::sync::OnceCell;
+use std::sync::{Arc, OnceLock};
+
+use realfft::{ComplexToReal, RealFftPlanner, RealToComplex};
 
 mod util;
 mod denoise;
@@ -41,7 +43,7 @@ pub const EBAND_5MS: [usize; 22] = [
     // 0  200 400 600 800  1k 1.2 1.4 1.6  2k 2.4 2.8 3.2  4k 4.8 5.6 6.8  8k 9.6 12k 15.6 20k*/
     0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16, 20, 24, 28, 34, 40, 48, 60, 78, 100,
 ];
-type Complex = easyfft::num_complex::Complex32;
+type Complex = realfft::num_complex::Complex32;
 
 /// Computes the correlation between two frequency-domain signals, and aggregates the correlation
 /// into bands.
@@ -85,12 +87,14 @@ struct CommonState {
     window: [f32; WINDOW_SIZE],
     dct_table: [f32; NB_BANDS * NB_BANDS],
     wnorm: f32,
+    fft_forward: Arc<dyn RealToComplex<f32>>,
+    fft_inverse: Arc<dyn ComplexToReal<f32>>,
 }
 
-static COMMON: OnceCell<CommonState> = OnceCell::new();
+static COMMON: OnceLock<CommonState> = OnceLock::new();
 
 fn common() -> &'static CommonState {
-    if COMMON.get().is_none() {
+    COMMON.get_or_init(|| {
         let pi = std::f64::consts::PI;
         let mut window = [0.0; WINDOW_SIZE];
         for i in 0..FRAME_SIZE {
@@ -111,13 +115,18 @@ fn common() -> &'static CommonState {
             }
         }
 
-        let _ = COMMON.set(CommonState {
+        let mut planner = RealFftPlanner::<f32>::new();
+        let fft_forward = planner.plan_fft_forward(WINDOW_SIZE);
+        let fft_inverse = planner.plan_fft_inverse(WINDOW_SIZE);
+
+        CommonState {
             window,
             dct_table,
             wnorm,
-        });
-    }
-    COMMON.get().unwrap()
+            fft_forward,
+            fft_inverse,
+        }
+    })
 }
 
 /// A brute-force DCT (discrete cosine transform) of size NB_BANDS.

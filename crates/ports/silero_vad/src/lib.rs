@@ -4,10 +4,12 @@
 //! Network: STFT magnitudes (256 / 128, 4 frames per chunk) -> four 1-D convolutions with ReLU
 //! -> one LSTM cell -> ReLU, 1x1 convolution, sigmoid.
 
+mod dot;
 mod weights;
 
 pub use weights::WeightsError;
 
+use dot::dot;
 use std::sync::OnceLock;
 use weights::{Conv, Weights, BINS, CONVS, FFT, HIDDEN};
 
@@ -236,19 +238,6 @@ fn convolve(conv: &Conv, input: &[f32], frames: usize, output: &mut [f32]) -> us
     }
   }
   out_frames
-}
-
-/// Eight running sums so the compiler can vectorize it (a single sum must stay in order).
-fn dot(a: &[f32], b: &[f32]) -> f32 {
-  let mut acc = [0.0f32; 8];
-  let (a8, b8) = (a.as_chunks::<8>(), b.as_chunks::<8>());
-  for (x, y) in a8.0.iter().zip(b8.0) {
-    for ((s, x), y) in acc.iter_mut().zip(x).zip(y) {
-      *s += x * y;
-    }
-  }
-  let tail: f32 = a8.1.iter().zip(b8.1).map(|(x, y)| x * y).sum();
-  acc.iter().sum::<f32>() + tail
 }
 
 fn sigmoid(x: f32) -> f32 {
