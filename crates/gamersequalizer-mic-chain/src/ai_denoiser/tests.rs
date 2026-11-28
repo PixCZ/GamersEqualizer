@@ -1,4 +1,5 @@
 use super::*;
+use crate::quality::Dnsmos;
 use gamersequalizer_common::biquad::BiquadCascade;
 use gamersequalizer_common::profile::{BiquadBand, FilterType};
 
@@ -862,9 +863,13 @@ fn run(model: DenoiseModel, gate_db: f32, input: &[f32]) -> Vec<f32> {
 }
 
 fn run_quality(model: DenoiseModel, gate_db: f32, clean: &[f32], mixed: &[f32]) -> Quality {
+  measure(clean, mixed, &run(model, gate_db, mixed), output_lag(model, gate_db))
+}
+
+/// How far `run`'s output lags its input: the model's latency, and the gate's lookahead when on.
+fn output_lag(model: DenoiseModel, gate_db: f32) -> usize {
   let lookahead = if gate_db >= GATE_LOOKAHEAD_DB { lookahead_samples(model) } else { 0 };
-  let latency = (AiVoiceIsolator::latency_ms(model) * 48.0) as usize + lookahead;
-  measure(clean, mixed, &run(model, gate_db, mixed), latency)
+  (AiVoiceIsolator::latency_ms(model) * 48.0) as usize + lookahead
 }
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../test_data/denoise");
@@ -1091,7 +1096,9 @@ fn measure_latency_samples(model: DenoiseModel, gate_db: f32, block: usize) -> u
 
 /// Report on the developer's own recordings in the git-ignored `test_data/private/`
 /// (`speech.wav`, `keys.wav`: mono WAV). Prints gate vs no gate per model, no thresholds:
-/// a private voice can't back a shared regression test. Run:
+/// a private voice can't back a shared regression test. DNSMOS (`quality.rs`) rates each output
+/// as listeners would, 1-5: SIG the voice, BAK the noise left, OVRL overall; it hears only up to
+/// 8 kHz and the absolute level too, so compare within a row's voice level. Run:
 /// `cargo test -p gamersequalizer-mic-chain --release private_report -- --ignored --nocapture`
 #[test]
 #[ignore = "needs private recordings"]
@@ -1102,16 +1109,32 @@ fn private_report() {
     eprintln!("skipped: put speech.wav and keys.wav into test_data/private/");
     return;
   }
-  eprintln!("soft% / loud% lost [pause suppression dB], gate auto | auto + lookahead | no gate");
+  let mut dnsmos = Dnsmos::load();
+  eprintln!("soft% / loud% lost [pause suppression dB] SIG/BAK/OVRL, gate auto | auto + lookahead | no gate");
   for (level, snr) in [(-20.0f32, 0.0f32), (-45.0, 0.0), (-30.0, -10.0)] {
     let (clean, mixed) = mix(SPEECH, &KEYS, Some(100.0), level, snr);
+    eprintln!(
+      "voice {level:>4} dBFS, SNR {snr:>4} dB: clean {} | mixed {}",
+      dnsmos.score_48k(&clean),
+      dnsmos.score_48k(&mixed)
+    );
     for model in [DenoiseModel::DeepFilterNet, DenoiseModel::DpdfNet, DenoiseModel::RnNoise] {
-      let row = |q: Quality| {
-        format!("{:4.1} / {:3.1} [{:4.1}]", q.soft_dropouts * 100.0, q.dropouts * 100.0, q.noise_suppression_db)
+      let mut row = |gate_db: f32| {
+        let out = run(model, gate_db, &mixed);
+        let (q, s) = (measure(&clean, &mixed, &out, output_lag(model, gate_db)), dnsmos.score_48k(&out));
+        format!(
+          "{:4.1} / {:3.1} [{:4.1}] {:.2}/{:.2}/{:.2}",
+          q.soft_dropouts * 100.0,
+          q.dropouts * 100.0,
+          q.noise_suppression_db,
+          s.sig,
+          s.bak,
+          s.ovrl
+        )
       };
-      let gate = row(run_quality(model, GATE_AUTO, &clean, &mixed));
-      let ahead = row(run_quality(model, GATE_AUTO_LOOKAHEAD, &clean, &mixed));
-      let no_gate = row(run_quality(model, GATE_OFF_DB - 1.0, &clean, &mixed));
+      let gate = row(GATE_AUTO);
+      let ahead = row(GATE_AUTO_LOOKAHEAD);
+      let no_gate = row(GATE_OFF_DB - 1.0);
       eprintln!("voice {level:>4} dBFS, SNR {snr:>4} dB, {model:<13?} {gate} | {ahead} | {no_gate}");
     }
   }

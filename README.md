@@ -223,6 +223,8 @@ under the same license, with the source code and with the copyright notices kept
   `crates/vendor/*/` and `crates/gamersequalizer-mic-chain/models/README.md`.
 - The test recordings in `test_data/denoise/` are not covered. They are third-party clips for
   non-commercial use only; see the README in that folder. They are never part of the app.
+- The speech-quality models in `test_data/quality/` are not covered either. They are Microsoft's,
+  under CC BY 4.0 and MIT, and only the tests use them; see the README in that folder.
 
 Developer notes: [AGENTS.md](AGENTS.md), [docs/building.md](docs/building.md), history in
 [DEVLOG.md](DEVLOG.md).
