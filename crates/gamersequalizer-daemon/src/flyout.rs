@@ -701,7 +701,7 @@ impl MixChannel {
       Self::Mic | Self::MicLoudness => (icons::MIC, MIC_COLOR),
       // Its slider fills from the middle in the color of the side it favors (`paint::draw_shapes`).
       Self::Balance | Self::DuckStrength => (icons::CHATMIX, CHAT_COLOR),
-      Self::GameEq => (icons::EQUALIZER, LAYER_COLOR),
+      Self::GameEq => (icons::EQ_CURVE, LAYER_COLOR),
     }
   }
 }
