@@ -46,6 +46,7 @@ mod publish;
 
 pub use detection::*;
 pub use profiles::*;
+pub use publish::scale_bands;
 
 const RECENT_APPS: usize = 12;
 
@@ -256,7 +257,7 @@ mod tests {
     let (chat, chat_preamp) = collected(h.stream_eq[0].read());
     assert_eq!(chat.len(), 1);
     assert_eq!((chat[0].frequency, chat[0].gain_db), (3000.0, -4.0));
-    let hp_only = eq.volume_change(eq.headphone_profile(), None).1;
+    let hp_only = eq.volume_change(eq.headphone_profile(), &[], 0.0).1;
     assert!((chat_preamp - (hp_only - out_preamp)).abs() < 1e-4, "volume as with headphone only");
 
     // With a chat profile: its band first, then the inverse.
@@ -478,6 +479,71 @@ mod tests {
     let p = reloaded.layer_profiles(OutputLayer::Headphone).first().unwrap();
     assert_eq!(p.bands, original);
     assert!(p.original.is_some() && !p.differs_from_original());
+    let _ = std::fs::remove_dir_all(&dir);
+  }
+
+  #[test]
+  fn game_intensity_scales_only_game_layer_and_inverts_stream_eq() {
+    let bands = vec![
+      BiquadBand {
+        filter_type: FilterType::HighPass,
+        frequency: 80.0,
+        gain_db: 0.0,
+        q: 0.707,
+        ..BiquadBand::default()
+      },
+      BiquadBand {
+        filter_type: FilterType::Peaking,
+        frequency: 2500.0,
+        gain_db: 10.0,
+        q: 1.5,
+        ..BiquadBand::default()
+      },
+      BiquadBand {
+        filter_type: FilterType::LowShelf,
+        frequency: 120.0,
+        gain_db: 20.0,
+        q: 0.7,
+        ..BiquadBand::default()
+      },
+    ];
+    // 0 % bypasses everything including HighPass.
+    assert!(scale_bands(&bands, 0.0).is_empty());
+
+    // 60 % scales gain bands and keeps HighPass intact.
+    let s60 = scale_bands(&bands, 0.6);
+    assert_eq!(s60.len(), 3);
+    assert_eq!(s60[0].filter_type, FilterType::HighPass);
+    assert!((s60[1].gain_db - 6.0).abs() < 1e-5);
+    assert!((s60[2].gain_db - 12.0).abs() < 1e-5);
+
+    // 150 % clamps gain to ±24 dB.
+    let s150 = scale_bands(&bands, 1.5);
+    assert!((s150[1].gain_db - 15.0).abs() < 1e-5);
+    assert!((s150[2].gain_db - 24.0).abs() < 1e-5);
+
+    // Full engine test: stream EQ inverts the scaled game bands, Chat profile stays unscaled.
+    let (mut eq, dir) = engine("game_intensity");
+    let h = header();
+    let mut chat = ParametricProfile::new("Voice", VadType::Chat);
+    chat.bands = vec![BiquadBand { frequency: 2000.0, gain_db: 3.0, ..BiquadBand::default() }];
+    eq.add_layer_profile(OutputLayer::Chat, chat, Some(&h)).unwrap();
+    eq.settings.fallback_game_profile = Some("The Division 2".into());
+    eq.settings.set_game_intensity("The Division 2", 0.5);
+    eq.apply(Some(&h));
+
+    // Output EQ has headphone (1 band) + scaled game (4.0 dB * 0.5 = 2.0 dB).
+    let (out_bands, _) = collected(h.read_out_eq());
+    let game_band = out_bands.iter().find(|b| (b.frequency - 3000.0).abs() < 1.0).unwrap();
+    assert!((game_band.gain_db - 2.0).abs() < 1e-4);
+
+    // Chat stream EQ has unscaled chat (+3.0 dB) + inverted scaled game (-2.0 dB).
+    let (chat_bands, _) = collected(h.stream_eq[0].read());
+    let chat_own = chat_bands.iter().find(|b| (b.frequency - 2000.0).abs() < 1.0).unwrap();
+    let chat_inv = chat_bands.iter().find(|b| (b.frequency - 3000.0).abs() < 1.0).unwrap();
+    assert!((chat_own.gain_db - 3.0).abs() < 1e-4, "Chat profile must stay unscaled");
+    assert!((chat_inv.gain_db + 2.0).abs() < 1e-4, "Stream EQ must invert the scaled game band");
+
     let _ = std::fs::remove_dir_all(&dir);
   }
 }

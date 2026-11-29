@@ -28,7 +28,11 @@ They talk through shared memory (`crates/gamersequalizer-common/src/shm/`) and J
 `%APPDATA%\GamersEqualizer`.
 
 Core properties: **the running app never crashes, and our DLL never takes Windows audio down**; the
-binary has **no network code**; latency of the microphone chain is measured and shown, never guessed.
+binary has **no network code**; latency of the microphone chain is measured and shown, never guessed;
+**strictly anti-cheat safe** — never inject into games, read game memory, draw audio-direction
+overlays ("audio radar"), or build game-specific sound/enemy detectors; keep output processing to
+standard audio DSP (EQ, dynamics / loudness equalization, limiting, stereo width / bass mono) and
+name features in plain audio terms.
 
 ## Structure
 

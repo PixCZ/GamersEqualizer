@@ -49,8 +49,8 @@ pub mod icons {
   pub const CHAT: Icon = Icon { glyph: '\u{E8BD}', emoji: "💬" };
   pub const MEDIA: Icon = Icon { glyph: '\u{EC4F}', emoji: "🎵" };
   pub const MIC: Icon = Icon { glyph: '\u{E720}', emoji: "🎤" };
-  /// Segoe "Switch" (two opposite arrows): ChatMix shifts the mix between game and chat.
-  pub const CHATMIX: Icon = Icon { glyph: '\u{E8AB}', emoji: "⚖" };
+  /// Segoe "Shuffle" (crossing arrows): ChatMix blends game and chat.
+  pub const CHATMIX: Icon = Icon { glyph: '\u{E8B1}', emoji: "⚖" };
   pub const LOG: Icon = Icon { glyph: '\u{E9D9}', emoji: "📜" };
   pub const SETTINGS: Icon = Icon { glyph: '\u{E713}', emoji: "⚙" };
   pub const LOCK: Icon = Icon { glyph: '\u{E72E}', emoji: "🔒" };
@@ -63,7 +63,8 @@ pub mod icons {
   pub const CHECK: Icon = Icon { glyph: '\u{E73E}', emoji: "✔" };
   pub const GLOBE: Icon = Icon { glyph: '\u{E774}', emoji: "🌐" };
   pub const COLOR: Icon = Icon { glyph: '\u{E790}', emoji: "🎨" };
-  pub const EQUALIZER: Icon = Icon { glyph: '\u{E9E9}', emoji: "📶" };
+  /// Segoe "AreaChart": EQ frequency curve (app header, EQ cards, flyout Game EQ).
+  pub const EQUALIZER: Icon = Icon { glyph: '\u{E9D2}', emoji: "📈" };
   pub const DELETE: Icon = Icon { glyph: '\u{E74D}', emoji: "🗑" };
   pub const SAVE: Icon = Icon { glyph: '\u{E74E}', emoji: "💾" };
   pub const OPEN: Icon = Icon { glyph: '\u{E838}', emoji: "📂" };

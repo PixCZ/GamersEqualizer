@@ -39,6 +39,10 @@ impl PeakLimiter {
 
   /// In place on interleaved `buf`. Below the ceiling with gain recovered, it changes nothing.
   pub fn process(&mut self, buf: &mut [f32], channels: usize) {
+    if self.gain >= 1.0 - 1e-6 && buf.iter().all(|&s| s.is_finite() && s.abs() <= LIMITER_KNEE) {
+      self.gain = 1.0;
+      return;
+    }
     for frame in buf.chunks_mut(channels.max(1)) {
       let peak = frame.iter().fold(0.0f32, |m, s| m.max(s.abs()));
       let needed = if peak * self.gain > PEAK_CEILING { PEAK_CEILING / peak } else { 1.0 };
@@ -95,5 +99,20 @@ mod tests {
     assert!(soft_limit(-8.0) >= -1.0);
     assert!(soft_limit(0.97) < soft_limit(0.99), "rising above the knee");
     assert!(soft_limit(1.2) <= soft_limit(1.5), "never decreasing");
+  }
+
+  #[test]
+  fn fast_path_is_bit_exact_below_knee_and_still_catches_nan() {
+    let mut lim = PeakLimiter::new(48_000.0);
+    let orig = vec![0.0f32, -0.5, 0.95, -0.95, 0.123456];
+    let mut buf = orig.clone();
+    lim.process(&mut buf, 2);
+    assert_eq!(buf, orig);
+    assert_eq!(lim.gain(), 1.0);
+
+    let mut with_nan = vec![0.1f32, f32::NAN, 0.2, 0.3];
+    lim.process(&mut with_nan, 2);
+    assert!(with_nan.iter().all(|s| s.is_finite()));
+    assert_eq!(with_nan[1], 0.0);
   }
 }

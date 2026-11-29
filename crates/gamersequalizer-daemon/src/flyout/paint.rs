@@ -73,6 +73,8 @@ pub struct Layout {
   device: bool,
   /// Channel rows, after the output's in the row list.
   channels: usize,
+  /// Mix & EQ rows (ChatMix, Game EQ strength), after the channels in the row list.
+  effects: usize,
   /// App rows shown, last in the row list (they are what is cut to fit the screen).
   apps: usize,
   /// A note in the apps group ("no app plays").
@@ -129,6 +131,7 @@ enum Slot {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Caption {
   Channels,
+  MixAndEq,
   Apps,
 }
 
@@ -147,6 +150,7 @@ impl Layout {
       scale,
       device,
       channels,
+      effects: 0,
       apps,
       note: apps == 0,
       open_top,
@@ -158,6 +162,13 @@ impl Layout {
     };
     layout.cut_to(max_height);
     layout
+  }
+
+  /// With `effects` rows in the separate "Mix & EQ" group (ChatMix, Game EQ strength).
+  pub fn with_effects(mut self, effects: usize, max_height: i32) -> Self {
+    self.effects = effects;
+    self.cut_to(max_height);
+    self
   }
 
   /// With the block of `issues` setup problems (0: none), `other_fix`: the first has a second
@@ -210,9 +221,9 @@ impl Layout {
     self.list_rows > 0
   }
 
-  /// Rows laid out: the output's, the channels', then the apps' shown.
+  /// Rows laid out: the output's, the channels', Mix & EQ, then the apps' shown.
   pub fn rows(&self) -> usize {
-    usize::from(self.device) + self.channels + self.apps
+    usize::from(self.device) + self.channels + self.effects + self.apps
   }
 
   /// The places Tab and the arrow keys go through, top to bottom as drawn; with the list open only
@@ -331,7 +342,9 @@ impl Layout {
 
   /// Every band top to bottom, with its top and bottom in DIPs.
   fn slots(&self) -> Vec<(Slot, i32, i32)> {
-    let first_app = usize::from(self.device) + self.channels;
+    let first_channel = usize::from(self.device);
+    let first_effect = first_channel + self.channels;
+    let first_app = first_effect + self.effects;
     let mut apps = vec![Slot::Caption(Caption::Apps)];
     apps.extend((first_app..first_app + self.apps).map(Slot::Row));
     if self.note {
@@ -340,7 +353,12 @@ impl Layout {
     let mut channels = Vec::new();
     if self.channels > 0 {
       channels.push(Slot::Caption(Caption::Channels));
-      channels.extend((usize::from(self.device)..first_app).map(Slot::Row));
+      channels.extend((first_channel..first_effect).map(Slot::Row));
+    }
+    let mut effects = Vec::new();
+    if self.effects > 0 {
+      effects.push(Slot::Caption(Caption::MixAndEq));
+      effects.extend((first_effect..first_app).map(Slot::Row));
     }
     let mut device = Vec::new();
     if self.device {
@@ -348,8 +366,8 @@ impl Layout {
       device.push(Slot::Row(0));
     }
     let issue = if self.issues > 0 { vec![Slot::Issue] } else { Vec::new() };
-    // A setup problem next to the open row, then the output, the apps farthest from the tray icon.
-    let mut groups = [apps, channels, device, issue];
+    // A setup problem next to the open row, then the output, Mix & EQ, channels, the apps farthest from the tray icon.
+    let mut groups = [apps, channels, effects, device, issue];
     if self.open_top {
       groups.reverse();
     }
@@ -792,6 +810,13 @@ fn draw_shapes(c: &mut Canvas, layout: &Layout, rows: &[Row], ui: Interaction, p
     let from = if row.target == Target::Channel(MixChannel::Balance) { (x0 + x1) / 2.0 } else { x0 };
     c.round_rect(x0, cy - th / 2.0, x1 - x0, th, th / 2.0, track_bg);
     c.round_rect(from.min(xv), cy - th / 2.0, (xv - from).abs(), th, th / 2.0, fill);
+    // Subtle 100 % tick mark on Game EQ strength so the original preset is easy to hit by mouse.
+    if row.target == Target::Channel(MixChannel::GameEq) && row.max > 1.0 {
+      let x100 = x0 + (x1 - x0) * (1.0 / row.max);
+      let tick_w = px(1.5).max(1.0);
+      let tick_h = px(10.0);
+      c.round_rect(x100 - tick_w / 2.0, cy - tick_h / 2.0, tick_w, tick_h, tick_w / 2.0, p.text_secondary);
+    }
     let r = px(THUMB_R as f32);
     if !p.dark {
       c.circle(xv, cy, r + px(1.0), p.card_stroke);
@@ -874,6 +899,7 @@ unsafe fn draw_text(dc: HDC, layout: &Layout, rows: &[Row], p: &Palette, texts: 
       r.left += layout.px(4);
       let label = match caption {
         Caption::Channels => tr("Channels"),
+        Caption::MixAndEq => tr("Game features"),
         Caption::Apps => tr("Apps"),
       };
       text(dc, label, r, fonts.caption, p.text_secondary, DT_LEFT);
@@ -1381,5 +1407,28 @@ mod tests {
     let alpha: Vec<u8> = rgba.chunks(4).map(|p| p[3]).collect();
     assert!(alpha.iter().filter(|&&a| a > 128).count() > 20, "the gear covers pixels");
     assert!(alpha.contains(&0) && rgba.chunks(4).all(|p| p[..3] == [10, 20, 30]));
+  }
+
+  #[test]
+  fn mix_and_eq_group_sits_between_channels_and_device() {
+    for open_top in [false, true] {
+      let l = Layout::new(1.0, true, 4, 2, open_top, 10_000).with_effects(2, 10_000);
+      assert_eq!(l.rows(), 1 + 4 + 2 + 2);
+      let captions: Vec<Caption> = l.captions().into_iter().map(|(c, _)| c).collect();
+      if open_top {
+        assert_eq!(captions, [Caption::MixAndEq, Caption::Channels, Caption::Apps]);
+      } else {
+        assert_eq!(captions, [Caption::Apps, Caption::Channels, Caption::MixAndEq]);
+      }
+      // Row indices: 0 = device, 1..5 = channels, 5..7 = Mix & EQ, 7..9 = apps.
+      let ch_y = l.button_rect(1).top;
+      let fx_y = l.button_rect(5).top;
+      let dev_y = l.button_rect(0).top;
+      if open_top {
+        assert!(dev_y < fx_y && fx_y < ch_y);
+      } else {
+        assert!(ch_y < fx_y && fx_y < dev_y);
+      }
+    }
   }
 }
