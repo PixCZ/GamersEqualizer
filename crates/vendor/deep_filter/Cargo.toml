@@ -17,12 +17,11 @@ path = "src/lib.rs"
 [features]
 default = []
 transforms = ["dep:thiserror", "dep:ndarray"]
-logging = ["dep:log", "dep:crossbeam-channel"]
 timings = []
 default-model = []
 tract = [
   "transforms",
-  "logging",
+  "dep:log",
   "dep:tract-core",
   "dep:tract-onnx",
   "dep:tract-pulse",
@@ -38,12 +37,11 @@ tract = [
 rustfft = "6.1"
 realfft = "3.1"
 itertools = "0.15"
-num-complex = { version = "0.4", features = ["serde"] }
+num-complex = "0.4"
 log = { version = "0.4", features = ["std"], optional = true }
 thiserror = { version = "2.0", optional = true }
-anyhow = { version = "1.0", optional = true, features = ["backtrace"] }
+anyhow = { version = "1.0", optional = true }
 ndarray = { version = "0.17", optional = true }
-crossbeam-channel = { version = "0.5", optional = true }
 rust-ini = { version = "0.21", optional = true }
 # Exact pins: the same tract the DPDFNet model runs on (`tract-onnx-23` in the mic crate).
 tract-core = { version = "=0.23.11", optional = true }

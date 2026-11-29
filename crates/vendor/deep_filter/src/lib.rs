@@ -14,8 +14,6 @@ pub const UNIT_NORM_INIT: [f32; 2] = [0.001, 0.0001];
 
 #[cfg(feature = "transforms")]
 pub mod transforms;
-#[cfg(feature = "logging")]
-pub mod logging;
 #[cfg(feature = "tract")]
 pub mod tract;
 #[cfg(feature = "tract")]
@@ -138,6 +136,8 @@ impl DFState {
     pub fn reset(&mut self) {
         self.analysis_mem.fill(0.);
         self.synthesis_mem.fill(0.);
+        // Keep `mean_norm_state` and `unit_norm_state`: a wake-up after a short pause in the same
+        // room needs the learned normalization baseline so the first syllables aren't attenuated.
     }
 
     pub fn process_frame(&mut self, input: &[f32], output: &mut [f32]) {
@@ -232,10 +232,15 @@ pub fn band_mean_norm_erb(xs: &mut [f32], state: &mut [f32], alpha: f32) {
     }
 }
 
+/// Floor for `band_unit_norm` state: well above `f32::MIN_POSITIVE` (~1.18e-38) so prolonged
+/// digital silence neither underflows to 0 under FTZ (`0 / 0 = NaN` into the GRU) nor decays into
+/// x86 subnormals. On any real signal `s >> 1e-30`, so normal audio is bit-identical.
+const UNIT_NORM_FLOOR: f32 = 1e-30;
+
 pub fn band_unit_norm(xs: &mut [Complex32], state: &mut [f32], alpha: f32) {
     debug_assert_eq!(xs.len(), state.len());
     for (x, s) in xs.iter_mut().zip(state.iter_mut()) {
-        *s = x.norm() * (1. - alpha) + *s * alpha;
+        *s = (x.norm() * (1. - alpha) + *s * alpha).max(UNIT_NORM_FLOOR);
         *x /= s.sqrt();
     }
 }
@@ -253,9 +258,10 @@ pub fn band_unit_norm_t(xs: &[Complex32], state: &mut [f32], alpha: f32, out: &m
         o_re.iter_mut(),
         o_im.iter_mut(),
     ) {
-        *s = x.norm() * (1. - alpha) + *s * alpha;
-        *o_re /= s.sqrt();
-        *o_im /= s.sqrt();
+        *s = (x.norm() * (1. - alpha) + *s * alpha).max(UNIT_NORM_FLOOR);
+        let denom = s.sqrt();
+        *o_re /= denom;
+        *o_im /= denom;
     }
 }
 
@@ -597,4 +603,25 @@ where
     x.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     let mid = x.len() / 2;
     x[mid]
+}
+
+#[cfg(test)]
+mod unit_norm_tests {
+    use super::*;
+
+    #[test]
+    fn band_unit_norm_prolonged_silence_never_produces_nan_or_subnormals() {
+        let mut state = [0.001f32, 0.0001f32];
+        let mut xs = [Complex32::new(0.0, 0.0); 2];
+        let mut out = [0.0f32; 4];
+        for _ in 0..10_000 {
+            band_unit_norm(&mut xs, &mut state, 0.99);
+            for (x, &s) in xs.iter().zip(&state) {
+                assert!(x.re.is_finite() && x.im.is_finite(), "NaN/inf in band_unit_norm");
+                assert!(s >= UNIT_NORM_FLOOR && s.is_normal(), "state underflowed: {s:e}");
+            }
+            band_unit_norm_t(&xs, &mut state, 0.99, &mut out);
+            assert!(out.iter().all(|v| v.is_finite()), "NaN/inf in band_unit_norm_t");
+        }
+    }
 }

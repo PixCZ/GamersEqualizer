@@ -9,6 +9,8 @@ pub mod delay_estimator;
 mod dpdfnet;
 mod frame_fifo;
 pub mod latency_meter;
+#[cfg(test)]
+mod quality;
 pub mod shared_memory;
 pub mod sidetone_denoise;
 pub mod voice_leveler;

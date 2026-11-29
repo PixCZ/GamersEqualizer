@@ -1,4 +1,5 @@
 use super::*;
+use crate::quality::{Aecmos, Dnsmos, Talk};
 use gamersequalizer_common::biquad::BiquadCascade;
 use gamersequalizer_common::profile::{BiquadBand, FilterType};
 use gamersequalizer_common::shm::MIC_LEVELER_DEFAULT_TARGET_DB_X10;
@@ -609,6 +610,79 @@ fn capture_echo_report() {
         eprintln!("    {clipped} samples of the scaled mic are over full scale: use a smaller micscale");
       }
       eprintln!("    trace: {}", if trace.is_empty() { "nothing changed".into() } else { trace.join(", ") });
+    }
+  }
+}
+
+/// Listener-like scores (`quality.rs`, 1-5) on the debug captures (`CAP=a,b`: only those).
+/// First DNSMOS (SIG voice / BAK noise left / OVRL) of each stage the capture has: raw mic,
+/// after the AEC, after the denoiser, the chain's output. Then AECMOS (echo left, other
+/// degradation) per 20 s, for the raw mic as if no AEC ran, the live AEC (`04_after_aec.wav`)
+/// and AEC3 as built now (with the capture's mic gains, as `capture_replay_report`). Who talks
+/// in a segment (AECMOS weighs by it) comes from `sort_windows`: voice over 5 % of its windows,
+/// the reference over -60 dBFS in 5 %; Silero hears a far-end voice in the echo too, so with
+/// voice playing back a segment counts as double talk. A segment with neither is skipped.
+/// `cargo test --release -p gamersequalizer-mic-chain --lib capture_quality_report -- --ignored --nocapture`
+#[test]
+#[ignore = "needs private recordings"]
+fn capture_quality_report() {
+  const SEGMENT: usize = 20 * 48_000;
+  let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test_data/private");
+  let only = std::env::var("CAP").unwrap_or_default();
+  let Ok(dirs) = std::fs::read_dir(base.join("captures")) else { return eprintln!("no captures") };
+  let mut dirs: Vec<_> = dirs.flatten().map(|d| d.path()).collect();
+  dirs.sort();
+  let (aecmos, mut dnsmos) = (Aecmos::load(), Dnsmos::load());
+  for dir in dirs {
+    let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    if !only.is_empty() && !only.split(',').any(|c| c == name) {
+      continue;
+    }
+    let read = |name: &str| read_capture(&dir, name);
+    let (Some(mic), Some(refs), Some(live)) =
+      (read("01_mic_raw.wav"), read("03_ref_aec.wav"), read("04_after_aec.wav"))
+    else {
+      continue;
+    };
+    let stages: Vec<String> = ["01_mic_raw", "04_after_aec", "05_after_denoise", "08_out"]
+      .iter()
+      .filter_map(|stage| Some(format!("{} {}", &stage[..2], dnsmos.score_48k(&read(&format!("{stage}.wav"))?))))
+      .collect();
+    eprintln!("\n{name}: DNSMOS {}", stages.join(" | "));
+    let now =
+      run_gained(&mut EchoCanceller3::new(), &stereo_refs(&dir, &refs), &mic, &capture_gains(&dir, mic.len())).0;
+    let heard = sort_windows(&mic, &refs);
+    eprintln!("  {:<7} {:<22} {:<21} {:<21} now", "seconds", "talk", "no AEC", "live");
+    for start in (0..mic.len()).step_by(SEGMENT) {
+      let end = (start + SEGMENT).min(mic.len());
+      let windows = start / WINDOW..end / WINDOW;
+      // Under 5 s: too short a tail to rate.
+      if windows.len() < 50 {
+        break;
+      }
+      let share =
+        |hit: &dyn Fn(usize) -> bool| windows.clone().filter(|w| hit(*w)).count() as f32 / windows.len() as f32;
+      let voice = share(&|w| heard.get(w) == Some(&Heard::Voice));
+      let playing = share(&|w| energy_db(refs.get(w * WINDOW..(w + 1) * WINDOW).unwrap_or_default()) > -60.0);
+      let talk = match (voice > 0.05, playing > 0.05) {
+        (true, true) => Talk::Double,
+        (true, false) => Talk::NearEnd,
+        (false, true) => Talk::FarEnd,
+        (false, false) => continue,
+      };
+      // The AEC's outputs lag the mic by its latency.
+      let part = |x: &[f32], lag: usize| x.get(start + lag..(end + lag).min(x.len())).unwrap_or_default().to_vec();
+      let (r, m) = (part(&refs, 0), part(&mic, 0));
+      let score = |out: Vec<f32>| aecmos.score(talk, &r, &m, &out).to_string();
+      eprintln!(
+        "  {:>3}-{:<3} {:<22} {:<21} {:<21} {}",
+        start / 48_000,
+        end / 48_000,
+        format!("{talk:?} (voice {:.0}%)", voice * 100.0),
+        score(m.clone()),
+        score(part(&live, AEC3_LATENCY_SAMPLES)),
+        score(part(&now, AEC3_LATENCY_SAMPLES))
+      );
     }
   }
 }

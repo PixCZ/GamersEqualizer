@@ -485,10 +485,9 @@ pub(crate) fn mic_volume_max(h: Option<&ShmHeader>) -> f32 {
   if h.is_some_and(|h| h.mic_leveler_enabled.load(Ordering::Relaxed)) { 1.0 } else { 3.0 }
 }
 
-/// The output EQ engine as the window and the service start it: first the presets a GG update
-/// added and the built-in game presets, then the profiles are loaded.
+/// The output EQ engine as the window and the service start it: first the built-in game presets,
+/// then the profiles are loaded. Sonar profiles come in only through "Import from Sonar DB".
 pub(crate) fn load_output_eq(storage: &ProfileStorage) -> OutputEq {
   crate::output_eq::game_presets::seed_builtin_game_presets(storage);
-  crate::sonar_importer::sync_new_sonar_profiles(storage);
   OutputEq::new(storage.clone())
 }

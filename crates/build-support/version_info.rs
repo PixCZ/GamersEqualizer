@@ -7,21 +7,19 @@ const RELEASE_VERSION_ENV: &str = "GAMERSEQUALIZER_RELEASE_VERSION";
 /// What every binary is built from besides its own crate, relative to a crate dir (where build
 /// scripts run). Vendor crates by their parts, not whole: `cargo test` of an excluded vendor crate
 /// writes a `target/` inside it, which would rerun this script and relink the binaries.
-const SHARED_SOURCES: [&str; 14] = [
+const SHARED_SOURCES: [&str; 12] = [
   "../../Cargo.toml",
   "../../Cargo.lock",
   "../../.cargo",
   "../gamersequalizer-common",
   "../gamersequalizer-mic-chain",
+  "../ports/rnnoise2",
+  "../ports/silero_vad",
   "../vendor/deep_filter/Cargo.toml",
   "../vendor/deep_filter/src",
   "../vendor/deep_filter/models",
-  "../vendor/rnnoise2/Cargo.toml",
-  "../vendor/rnnoise2/src",
-  "../vendor/rnnoise2/models",
-  "../vendor/silero_vad/Cargo.toml",
-  "../vendor/silero_vad/src",
-  "../vendor/silero_vad/models",
+  "../vendor/nnnoiseless/Cargo.toml",
+  "../vendor/nnnoiseless/src",
 ];
 /// Windows `VS_FIXEDFILEINFO` values, written as numbers so the .rc needs no `winver.h` include.
 const VOS_NT_WINDOWS32: u32 = 0x0004_0004;

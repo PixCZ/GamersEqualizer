@@ -1,0 +1,12 @@
+# Vendored fork of nnnoiseless 0.5.2 (https://github.com/jneem/nnnoiseless, BSD-3-Clause),
+# trimmed to the library only and extended with `DenoiseState::voice_probability` (skips the
+# noise/denoise GRUs, pitch filter and iFFT synthesis when only the VAD score is needed).
+[package]
+name = "nnnoiseless"
+version = "0.5.2"
+edition = "2018"
+license = "BSD-3-Clause"
+publish = false
+
+[dependencies]
+realfft = "3.5"

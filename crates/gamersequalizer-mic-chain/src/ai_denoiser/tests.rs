@@ -1,4 +1,5 @@
 use super::*;
+use crate::quality::Dnsmos;
 use gamersequalizer_common::biquad::BiquadCascade;
 use gamersequalizer_common::profile::{BiquadBand, FilterType};
 
@@ -74,6 +75,72 @@ fn test_level_key_needs_a_sure_run_and_a_dip_restarts_it() {
   // The gate's open probability (a whisper's frames) never builds a run.
   let mut whisper = 0;
   assert!((0..1000).all(|_| !level_key(&mut whisper, 0.9)));
+}
+
+#[test]
+fn test_leveler_fallback_key_runs_only_behind_active_aec() {
+  let sure = AEC_LEVEL_SOFT_PROB + 0.01;
+  let mut run = 0;
+  for _ in 0..AEC_LEVEL_SOFT_CHUNKS - 1 {
+    count_aec_level_chunk(&mut run, sure);
+    assert!(run < AEC_LEVEL_SOFT_CHUNKS);
+  }
+  count_aec_level_chunk(&mut run, sure);
+  assert!(run >= AEC_LEVEL_SOFT_CHUNKS, "the last chunk of the run");
+  count_aec_level_chunk(&mut run, AEC_LEVEL_SOFT_PROB);
+  assert_eq!(run, 0, "a chunk at the threshold is not sure; the run restarts");
+  count_aec_level_chunk(&mut run, sure);
+  assert!(run < AEC_LEVEL_SOFT_CHUNKS, "a restarted run needs all its chunks again");
+
+  // DPDFNet with the gate off: Silero (`soft_net`) is idle unless `set_aec_active(true)` asks
+  // for it; outside active AEC, neither the audio nor `heard_level_voice` may move a bit.
+  let (clean, _) = speech_over_keyboard(-30.0, 0.0);
+  let slice = &clean[..480 * 200];
+  let mut off = AiVoiceIsolator::new();
+  off.set_model(DenoiseModel::DpdfNet);
+  off.set_gate_threshold_db(GATE_OFF_DB - 1.0);
+  let mut out_off = slice.to_vec();
+  let mut flags_off = Vec::new();
+  for b in out_off.chunks_mut(480) {
+    off.process_samples(b);
+    assert_eq!(off.debug_state().soft_prob, -1.0, "Silero must stay idle outside active AEC");
+    flags_off.push(off.heard_level_voice());
+  }
+
+  let mut toggled = AiVoiceIsolator::new();
+  toggled.set_model(DenoiseModel::DpdfNet);
+  toggled.set_gate_threshold_db(GATE_OFF_DB - 1.0);
+  toggled.set_aec_active(false);
+  let mut out_toggled = slice.to_vec();
+  let mut flags_toggled = Vec::new();
+  for b in out_toggled.chunks_mut(480) {
+    toggled.process_samples(b);
+    flags_toggled.push(toggled.heard_level_voice());
+  }
+  assert_eq!(out_off, out_toggled);
+  assert_eq!(flags_off, flags_toggled);
+
+  // Behind active AEC with the gate off, Silero runs and feeds `heard_level_voice` even when
+  // `in_net`'s run is held at 0 (as nonlinear AEC3 suppression does on speaker captures).
+  let mut on = AiVoiceIsolator::new();
+  on.set_model(DenoiseModel::DpdfNet);
+  on.set_gate_threshold_db(GATE_OFF_DB - 1.0);
+  on.set_aec_active(true);
+  let mut out_on = slice.to_vec();
+  let (mut seen_soft, mut fallback_blocks) = (false, 0);
+  for b in out_on.chunks_mut(480) {
+    on.level_run = 0;
+    on.process_samples(b);
+    seen_soft |= on.debug_state().soft_prob >= 0.0;
+    if on.level_run < LEVEL_MIN_FRAMES && on.heard_level_voice() {
+      fallback_blocks += 1;
+    }
+  }
+  assert!(seen_soft, "Silero must run behind active AEC even with the gate off");
+  assert!(fallback_blocks > 0, "Silero fallback key must fire on speech behind active AEC");
+  assert_eq!(out_off, out_on, "the fallback key must not alter the denoised audio");
+  on.set_aec_active(false);
+  assert_eq!(on.aec_soft_run, 0, "leaving active AEC clears the fallback run");
 }
 
 #[test]
@@ -422,32 +489,56 @@ fn test_flush_drops_audio_from_before_and_keeps_the_model() {
   }
 }
 
-/// Regression: DeepFilterNet keeps its lookahead frames while another model runs, and the switch
-/// back played them (about 40 ms of the speech from before).
+/// Regression: the real-time `reset` (after a pause, on the takeover from RNNoise) rebuilt
+/// DeepFilterNet's network states, allocating on the audio thread and waking it up cold. It must
+/// keep the state; only `reset_cold` starts fresh.
 #[test]
-fn test_switch_back_to_deepfilter_plays_nothing_from_before() {
+fn test_deepfilter_reset_keeps_the_network_state() {
   let (clean, _) = speech_over_keyboard(-20.0, 0.0);
-  let mut isolator = AiVoiceIsolator::new();
-  isolator.set_gate_threshold_db(GATE_OFF_DB - 1.0); // gate off: everything left would be heard
-  isolator.set_model(DenoiseModel::DeepFilterNet);
-  let mut speech = clean.clone();
-  let mut loud_blocks = 0;
-  for b in speech.chunks_mut(480) {
-    loud_blocks += usize::from(rms(b) > 0.03);
-    isolator.process_samples(b);
-    if loud_blocks >= 30 {
-      break;
-    }
+  let (history, next) = clean.split_at(48_000);
+  let mut warm = DeepFilterEngine::load().unwrap();
+  let mut cold = DeepFilterEngine::load().unwrap();
+  for engine in [&mut warm, &mut cold] {
+    let mut x = history.to_vec();
+    x.chunks_mut(480).for_each(|b| engine.process(b, 1.0, 1.0));
   }
-  assert_eq!(isolator.active_model(), DenoiseModel::DeepFilterNet, "load error: {:?}", isolator.df_error);
-  isolator.set_model(DenoiseModel::RnNoise);
-  vec![0.0f32; 48_000].chunks_mut(480).for_each(|b| isolator.process_samples(b));
-  isolator.set_model(DenoiseModel::DeepFilterNet);
-  let mut silence = vec![0.0f32; 48_000];
-  silence.chunks_mut(441).for_each(|b| isolator.process_samples(b));
-  assert_eq!(isolator.active_model(), DenoiseModel::DeepFilterNet);
-  let peak = silence.iter().fold(0.0f32, |m, s| m.max(s.abs()));
-  assert!(peak < 1e-4, "audio from before the switch, peak {:.1} dBFS", db(peak));
+  warm.reset();
+  cold.reset_cold();
+  let (mut a, mut b) = (next[..48_000].to_vec(), next[..48_000].to_vec());
+  a.chunks_mut(480).for_each(|blk| warm.process(blk, 1.0, 1.0));
+  b.chunks_mut(480).for_each(|blk| cold.process(blk, 1.0, 1.0));
+  let diff = a.iter().zip(&b).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max);
+  assert!(diff > 1e-4, "reset and reset_cold gave the same output: reset dropped the network state");
+}
+
+/// Regression: DeepFilterNet keeps its lookahead frames while another model runs, and the switch
+/// back played them (about 40 ms of the speech from before). DPDFNet holds 4 hops of lookahead.
+#[test]
+fn test_switch_back_to_a_heavy_model_plays_nothing_from_before() {
+  let (clean, _) = speech_over_keyboard(-20.0, 0.0);
+  for model in [DenoiseModel::DeepFilterNet, DenoiseModel::DpdfNet] {
+    let mut isolator = AiVoiceIsolator::new();
+    isolator.set_gate_threshold_db(GATE_OFF_DB - 1.0); // gate off: everything left would be heard
+    isolator.set_model(model);
+    let mut speech = clean.clone();
+    let mut loud_blocks = 0;
+    for b in speech.chunks_mut(480) {
+      loud_blocks += usize::from(rms(b) > 0.03);
+      isolator.process_samples(b);
+      if loud_blocks >= 30 {
+        break;
+      }
+    }
+    assert_eq!(isolator.active_model(), model, "load error: {:?} {:?}", isolator.df_error, isolator.dpdf_error);
+    isolator.set_model(DenoiseModel::RnNoise);
+    vec![0.0f32; 48_000].chunks_mut(480).for_each(|b| isolator.process_samples(b));
+    isolator.set_model(model);
+    let mut silence = vec![0.0f32; 48_000];
+    silence.chunks_mut(441).for_each(|b| isolator.process_samples(b));
+    assert_eq!(isolator.active_model(), model);
+    let peak = silence.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+    assert!(peak < 1e-4, "{model:?}: audio from before the switch, peak {:.1} dBFS", db(peak));
+  }
 }
 
 /// With the leveler off nobody reads the detector: the off state runs no network, and hears
@@ -796,9 +887,13 @@ fn run(model: DenoiseModel, gate_db: f32, input: &[f32]) -> Vec<f32> {
 }
 
 fn run_quality(model: DenoiseModel, gate_db: f32, clean: &[f32], mixed: &[f32]) -> Quality {
+  measure(clean, mixed, &run(model, gate_db, mixed), output_lag(model, gate_db))
+}
+
+/// How far `run`'s output lags its input: the model's latency, and the gate's lookahead when on.
+fn output_lag(model: DenoiseModel, gate_db: f32) -> usize {
   let lookahead = if gate_db >= GATE_LOOKAHEAD_DB { lookahead_samples(model) } else { 0 };
-  let latency = (AiVoiceIsolator::latency_ms(model) * 48.0) as usize + lookahead;
-  measure(clean, mixed, &run(model, gate_db, mixed), latency)
+  (AiVoiceIsolator::latency_ms(model) * 48.0) as usize + lookahead
 }
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../test_data/denoise");
@@ -964,22 +1059,28 @@ fn in_net_probs(x: &[f32]) -> Vec<f32> {
 /// Regression (2026-11-09): DeepFilterNet cut a voice quieter than about -52 dBFS by 30-45 dB
 /// (studio speech at -58 dBFS: -43 dB); the leveler's boost as pre-gain brings it back.
 #[test]
-fn test_deepfilter_keeps_a_quiet_voice_with_pre_gain() {
+fn test_heavy_models_keep_a_quiet_voice_with_pre_gain() {
   let quiet = scale_to_db(&read_wav_48k("speech_clean.wav"), -58.0);
-  let kept_db = |pre_gain_db: f32| {
-    let mut isolator = AiVoiceIsolator::new();
-    isolator.set_model(DenoiseModel::DeepFilterNet);
-    isolator.set_gate_threshold_db(GATE_AUTO_LOOKAHEAD);
-    isolator.set_pre_gain_db(pre_gain_db);
-    let mut out = quiet.clone();
-    for block in out.chunks_mut(480) {
-      isolator.process_samples(block);
-    }
-    let lead = latency_samples(DenoiseModel::DeepFilterNet) + lookahead_samples(DenoiseModel::DeepFilterNet);
-    db(rms(&out[lead..])) - db(rms(&quiet[..quiet.len() - lead]))
-  };
-  assert!(kept_db(24.0) > -6.0, "voice changed by {:.1} dB with the pre-gain", kept_db(24.0));
-  assert!(kept_db(f32::NAN) == kept_db(0.0), "NaN counts as no gain");
+  // The pre-gain applies to DFN3 only; DPDFNet must keep the quiet voice without it.
+  for model in [DenoiseModel::DeepFilterNet, DenoiseModel::DpdfNet] {
+    let kept_db = |pre_gain_db: f32| {
+      let mut isolator = AiVoiceIsolator::new();
+      isolator.set_model(model);
+      isolator.set_gate_threshold_db(GATE_AUTO_LOOKAHEAD);
+      isolator.set_pre_gain_db(pre_gain_db);
+      let mut out = quiet.clone();
+      for block in out.chunks_mut(480) {
+        isolator.process_samples(block);
+      }
+      assert_eq!(isolator.active_model(), model);
+      let lead = latency_samples(model) + lookahead_samples(model);
+      db(rms(&out[lead..])) - db(rms(&quiet[..quiet.len() - lead]))
+    };
+    let (with, without) = (kept_db(24.0), kept_db(0.0));
+    eprintln!("{model:?} quiet voice: {with:.1} dB with the pre-gain, {without:.1} dB without");
+    assert!(with > -6.0, "{model:?}: voice changed by {with:.1} dB with the pre-gain");
+    assert!(kept_db(f32::NAN) == without, "{model:?}: NaN counts as no gain");
+  }
 }
 
 fn rms(x: &[f32]) -> f32 {
@@ -1025,7 +1126,9 @@ fn measure_latency_samples(model: DenoiseModel, gate_db: f32, block: usize) -> u
 
 /// Report on the developer's own recordings in the git-ignored `test_data/private/`
 /// (`speech.wav`, `keys.wav`: mono WAV). Prints gate vs no gate per model, no thresholds:
-/// a private voice can't back a shared regression test. Run:
+/// a private voice can't back a shared regression test. DNSMOS (`quality.rs`) rates each output
+/// as listeners would, 1-5: SIG the voice, BAK the noise left, OVRL overall; it hears only up to
+/// 8 kHz and the absolute level too, so compare within a row's voice level. Run:
 /// `cargo test -p gamersequalizer-mic-chain --release private_report -- --ignored --nocapture`
 #[test]
 #[ignore = "needs private recordings"]
@@ -1036,16 +1139,33 @@ fn private_report() {
     eprintln!("skipped: put speech.wav and keys.wav into test_data/private/");
     return;
   }
-  eprintln!("soft% / loud% lost [pause suppression dB], gate auto | auto + lookahead | no gate");
+  let mut dnsmos = Dnsmos::load();
+  eprintln!("soft% / loud% lost [pause suppression dB] SIG/BAK/OVRL, gate auto | auto + lookahead | no gate");
   for (level, snr) in [(-20.0f32, 0.0f32), (-45.0, 0.0), (-30.0, -10.0)] {
     let (clean, mixed) = mix(SPEECH, &KEYS, Some(100.0), level, snr);
+    eprintln!(
+      "voice {level:>4} dBFS, SNR {snr:>4} dB: clean {} | mixed {}",
+      dnsmos.score_48k(&clean),
+      dnsmos.score_48k(&mixed)
+    );
     for model in [DenoiseModel::DeepFilterNet, DenoiseModel::DpdfNet, DenoiseModel::RnNoise] {
-      let row = |q: Quality| {
-        format!("{:4.1} / {:3.1} [{:4.1}]", q.soft_dropouts * 100.0, q.dropouts * 100.0, q.noise_suppression_db)
+      let mut row = |gate_db: f32| {
+        let out = run(model, gate_db, &mixed);
+        let lag = output_lag(model, gate_db);
+        let (q, s) = (measure(&clean, &mixed, &out, lag), dnsmos.score_48k(out.get(lag..).unwrap_or(&out)));
+        format!(
+          "{:4.1} / {:3.1} [{:4.1}] {:.2}/{:.2}/{:.2}",
+          q.soft_dropouts * 100.0,
+          q.dropouts * 100.0,
+          q.noise_suppression_db,
+          s.sig,
+          s.bak,
+          s.ovrl
+        )
       };
-      let gate = row(run_quality(model, GATE_AUTO, &clean, &mixed));
-      let ahead = row(run_quality(model, GATE_AUTO_LOOKAHEAD, &clean, &mixed));
-      let no_gate = row(run_quality(model, GATE_OFF_DB - 1.0, &clean, &mixed));
+      let gate = row(GATE_AUTO);
+      let ahead = row(GATE_AUTO_LOOKAHEAD);
+      let no_gate = row(GATE_OFF_DB - 1.0);
       eprintln!("voice {level:>4} dBFS, SNR {snr:>4} dB, {model:<13?} {gate} | {ahead} | {no_gate}");
     }
   }
@@ -1066,7 +1186,7 @@ fn private_report() {
 }
 
 #[test]
-fn test_deepfilter_keeps_speech_under_hammered_mouse_clicks() {
+fn test_heavy_models_keep_speech_under_hammered_mouse_clicks() {
   // Regression: a mouse button hammered next to the mic (peaks -3 dBFS over a -30 dBFS voice)
   // made DFN3 cut the voice with each click: > 15 dB lost in 16 % of the frames with a click
   // (private voice), 5.5 % here. `ClickRescue` fills those in from RNNoise: 5.8 % / 1.4 %.
@@ -1078,6 +1198,10 @@ fn test_deepfilter_keeps_speech_under_hammered_mouse_clicks() {
   assert!(with.quality.soft_dropouts <= without.quality.soft_dropouts, "{with:?} vs {without:?}");
   // Pauses away from speech stay as clean: the rescue is armed only by a voice in DFN3's output.
   assert!(with.quality.far_suppression_db > without.quality.far_suppression_db - 3.0, "{with:?} vs {without:?}");
+  // DPDFNet keeps the syllables on its own (no rescue runs for it): the same bound without help.
+  let dpdf = run_clicks(DenoiseModel::DpdfNet, 0.75, GATE_AUTO_LOOKAHEAD, false, &clean, &clicks, &mixed);
+  eprintln!("DPDFNet hammered clicks: {dpdf:?}");
+  assert!(dpdf.lost15 < 0.06 && dpdf.quality.soft_dropouts <= without.quality.soft_dropouts, "{dpdf:?}");
 }
 
 /// Mouse clicks right next to the mic over speech, per model / strength / gate: soft% / loud%
@@ -2139,6 +2263,108 @@ fn leveler_key_report() {
       pct(old),
       pct(key)
     );
+  }
+
+  // Fallback key behind active AEC3 (`Vad48k` last k chunks > t, OR'd with `level_key`):
+  // whisper must stay < 2 %, keys and voiceless `AecState::Locked` blocks at 0.0 %.
+  let trace_silero = |x: &[f32]| -> (Vec<f32>, Vec<Option<f32>>) {
+    let mut in_net = VoiceNet::new_input();
+    let mut silero = Vad48k::new().unwrap();
+    let (mut ip_out, mut sp_out) = (Vec::with_capacity(x.len() / 480), Vec::with_capacity(x.len() / 480));
+    for b in x.as_chunks::<480>().0 {
+      let (mut ip, mut sp) = (0.0f32, None);
+      in_net.process(b, |p| ip = p);
+      silero.process(b, |p| sp = Some(p));
+      ip_out.push(ip);
+      sp_out.push(sp);
+    }
+    (ip_out, sp_out)
+  };
+  let eval_aec = |ip: &[f32], sp: &[Option<f32>], t: f32, k: u32| -> Vec<bool> {
+    let (mut run, mut srun) = (0u32, 0u32);
+    ip.iter()
+      .zip(sp)
+      .map(|(&p, &s)| {
+        if let Some(sv) = s {
+          srun = if sv > t { srun + 1 } else { 0 };
+        }
+        level_key(&mut run, p) || srun >= k
+      })
+      .collect()
+  };
+  let (_, wh_sil) = trace_silero(&input);
+  eprintln!("\nAEC fallback (`level_key || Vad48k > t x k`) on whisper_scenario.wav:");
+  for t in [0.80f32, 0.85, 0.90, 0.95] {
+    for k in [2u32, 3, 4] {
+      let flags = eval_aec(&probs, &wh_sil, t, k);
+      eprintln!("{:<22} {}", format!("sil > {t:.2} x {k}"), share(&flags).join("     "));
+    }
+  }
+  if let Ok(dirs) = std::fs::read_dir(std::path::Path::new(FIXTURES).join("../private/captures")) {
+    let mut names: Vec<_> = dirs.flatten().filter_map(|e| e.file_name().into_string().ok()).collect();
+    names.sort();
+    let mut hp = BiquadCascade::default();
+    let band = BiquadBand {
+      filter_type: FilterType::HighPass,
+      frequency: 70.0,
+      q: 0.707,
+      slope_db: 12,
+      ..BiquadBand::default()
+    };
+    hp.set_bands(&[band], 48_000.0);
+    let hp70 = |hp: &mut BiquadCascade, x: &[f32]| {
+      let mut y = x.to_vec();
+      hp.reset_state();
+      hp.process(&mut y);
+      y
+    };
+    let mut caps = Vec::new();
+    for cap in names {
+      let dir = format!("../private/captures/{cap}");
+      let tsv = std::path::Path::new(FIXTURES).join(&dir).join("vars.tsv");
+      let Ok(vars) = std::fs::read_to_string(&tsv) else { continue };
+      let mut lines = vars.lines();
+      let Some(hdr) = lines.next() else { continue };
+      let Some(col) = hdr.split('\t').position(|h| h == "aec_state") else { continue };
+      let locked: Vec<bool> = lines.map(|l| l.split('\t').nth(col) == Some("4")).collect();
+      if !locked.iter().any(|&v| v) {
+        continue;
+      }
+      let (_, raw_sil) = trace_silero(&hp70(&mut hp, &read_wav_48k(&format!("{dir}/01_mic_raw.wav"))));
+      let (aec_in, aec_sil) = trace_silero(&hp70(&mut hp, &read_wav_48k(&format!("{dir}/04_after_aec.wav"))));
+      let n = aec_in.len().min(locked.len());
+      let voiceless: Vec<bool> = (0..n)
+        .map(|b| locked[b] && raw_sil[b.saturating_sub(25)..(b + 26).min(n)].iter().flatten().all(|&p| p < 0.15))
+        .collect();
+      caps.push((cap, aec_in, aec_sil, voiceless));
+    }
+    eprintln!("\nSpeaker captures (`04_after_aec.wav` + 70 Hz HP): voiceless locked false% & key speech sections:");
+    for t in [0.80f32, 0.85, 0.90, 0.95] {
+      for k in [2u32, 3, 4] {
+        let (mut tot_vl, mut false_vl) = (0usize, 0usize);
+        let mut secs = Vec::new();
+        for (cap, ip, sp, vl) in &caps {
+          let f = eval_aec(ip, sp, t, k);
+          for (i, &is_vl) in vl.iter().enumerate() {
+            if is_vl {
+              tot_vl += 1;
+              false_vl += usize::from(f[i]);
+            }
+          }
+          for (tag, target, a, b) in [
+            ("205013 9-29s", "20261109-205013", 900, 2900),
+            ("210655 10-48s", "20261109-210655", 1000, 4800),
+            ("130319 10-29s", "20261109-130319", 1000, 2900),
+          ] {
+            if cap == target {
+              let s = &f[a..b.min(f.len())];
+              secs.push(format!("{tag} {:4.1}%", s.iter().filter(|&&v| v).count() as f32 * 100.0 / s.len() as f32));
+            }
+          }
+        }
+        eprintln!("sil > {t:.2} x {k} | voiceless {false_vl}/{tot_vl} | {}", secs.join(" | "));
+      }
+    }
   }
 }
 

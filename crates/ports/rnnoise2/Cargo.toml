@@ -12,28 +12,32 @@ publish = false
 name = "rnnoise2"
 path = "src/lib.rs"
 
+[features]
+default = ["little"]
+# Embeds `rnnoise_little.bin` (1.6 MB) and `Model::Little`; production builds disable default
+# features so un-LTO'd APO builds do not carry the unused blob.
+little = []
+
 [dependencies]
 rustfft = "6"
 
 [dev-dependencies]
 hound = "3.5"
 # Only for the `rnnoise2_report` / `rnnoise2_bench` comparison (ignored tests).
-nnnoiseless = { version = "0.5", default-features = false }
+nnnoiseless = { workspace = true }
 
-# Excluded from the workspace, so the workspace lints are copied here (.claude/rules/code-style.md).
-[lints.rust]
-unsafe_code = "deny"
-unused_must_use = "deny"
+# These compare both models, so they need the `little` blob (`--no-default-features` skips them).
+[[test]]
+name = "no_alloc"
+required-features = ["little"]
 
-[lints.clippy]
-unwrap_used = "deny"
-expect_used = "deny"
-panic = "deny"
-todo = "deny"
-unimplemented = "deny"
-indexing_slicing = "warn"
-await_holding_lock = "deny"
-let_underscore_future = "deny"
-clone_on_copy = "deny"
-needless_return = "deny"
-redundant_field_names = "deny"
+[[test]]
+name = "reference"
+required-features = ["little"]
+
+[[test]]
+name = "report"
+required-features = ["little"]
+
+[lints]
+workspace = true

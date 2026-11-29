@@ -38,13 +38,9 @@ jobs:
       - name: Workspace
         run: cargo audit
 
-      - name: rnnoise2
+      - name: nnnoiseless
         if: ${{ !cancelled() }}
-        run: cargo audit --file crates/vendor/rnnoise2/Cargo.lock
-
-      - name: silero_vad
-        if: ${{ !cancelled() }}
-        run: cargo audit --file crates/vendor/silero_vad/Cargo.lock
+        run: cargo audit --file crates/vendor/nnnoiseless/Cargo.lock
 
       - name: deep_filter
         if: ${{ !cancelled() }}

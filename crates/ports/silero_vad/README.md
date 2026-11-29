@@ -4,8 +4,11 @@ Pure-Rust port of [Silero VAD](https://github.com/snakers4/silero-vad) v6 (tag v
 network) for the mic chain: a voice detector that gives one speech probability per 32 ms. No ONNX
 runtime, no FFI, no dependencies.
 
-Status: the port matches onnxruntime running the upstream model (see "Verification"). **Not wired
-into the mic chain yet.** Why it exists: DEVLOG milestones 38 (what it hears, offline) and 39.
+Status: the port matches onnxruntime running the upstream model (see "Verification"). Wired into
+the mic chain (`ai_denoiser` gate / leveler) and `gamersequalizer-apo` (`stream.rs`, Automatic
+ChatMix). Why it exists: DEVLOG milestones 38 (what it hears, offline) and 39.
+Hot dot products (STFT, Conv1d, LSTM, 48 kHz decimator) use runtime-dispatched AVX2+FMA on x86_64
+(`src/dot.rs`).
 
 Why a port: tract 0.23.10, the runtime inside the APO, does not load the published ONNX files
 (`silero_vad_16k_op15.onnx`: an `If` whose branches differ in shape; `silero_vad_op18_ifless.onnx`:
@@ -68,7 +71,7 @@ context samples.
 
 ## Verification
 
-`cargo test --manifest-path crates/vendor/silero_vad/Cargo.toml --release -- --nocapture`
+`cargo test -p silero_vad --release -- --nocapture`
 
 | Test                                 | Result                                                                    |
 | ------------------------------------ | ------------------------------------------------------------------------- |

@@ -4,9 +4,11 @@ members = [
     "crates/gamersequalizer-daemon",
     "crates/gamersequalizer-mic-chain",
     "crates/gamersequalizer-apo",
+    "crates/ports/rnnoise2",
+    "crates/ports/silero_vad",
 ]
 # Third-party forks, built only as dependencies of our crates (not linted as our code).
-exclude = ["crates/vendor/deep_filter", "crates/vendor/rnnoise2", "crates/vendor/silero_vad", "crates/vendor/egui-wgpu"]
+exclude = ["crates/vendor/deep_filter", "crates/vendor/nnnoiseless", "crates/vendor/egui-wgpu"]
 resolver = "2"
 
 [workspace.package]
@@ -61,8 +63,8 @@ windows = { version = "0.62", features = [
 windows-core = "0.62"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-# Library only: default features build the CLI (clap, hound, dasp: ~27 crates).
-nnnoiseless = { version = "0.5", default-features = false }
+# Vendored fork (BSD-3-Clause): library only + bit-identical `voice_probability` pass.
+nnnoiseless = { path = "crates/vendor/nnnoiseless" }
 eframe = { version = "0.37", default-features = false, features = ["default_fonts", "wgpu"] }
 # Since 0.37 the bundled emoji fonts are a separate feature; `theme::with_icon` (icon buttons) and the
 # fallback without Segoe Fluent Icons draw emoji, which render as empty squares without it.
@@ -71,8 +73,8 @@ egui = { version = "0.37", features = ["monochrome_emoji_fonts"] }
 wgpu = { version = "30", default-features = false, features = ["dx12"] }
 egui_plot = "0.38"
 # Default features only add the Linux GTK 3 / libappindicator backend (glib 0.18, RUSTSEC-2024-0429).
-tray-icon = { version = "0.26", default-features = false }
-muda = { version = "0.21", default-features = false }
+tray-icon = { version = "0.27", default-features = false }
+muda = { version = "0.22", default-features = false }
 log = "0.4"
 # Own format (app_log.rs) to a pipe: no colors, no regex filters, no humantime.
 env_logger = { version = "0.11", default-features = false }
@@ -101,6 +103,13 @@ incremental = false
 [profile.dev.package."*"]
 opt-level = 2
 debug-assertions = false
+
+# Pure-Rust DSP ports are workspace members, so `*` does not optimize them; keep their tests fast.
+[profile.dev.package.rnnoise2]
+opt-level = 2
+
+[profile.dev.package.silero_vad]
+opt-level = 2
 
 # The capture APO runs inside audiodg.exe: it is built with unwinding so its catch_unwind
 # guards turn a DSP panic into pass-through audio instead of killing system audio.

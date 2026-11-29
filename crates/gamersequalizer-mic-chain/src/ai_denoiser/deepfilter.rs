@@ -69,8 +69,18 @@ impl DeepFilterEngine {
     samples.iter_mut().for_each(|s| *s /= pre_gain);
   }
 
+  /// Drops the buffered audio and keeps the network's state: real-time safe (no allocation),
+  /// used after a pause and when the model takes over again.
   pub(super) fn reset(&mut self) {
     self.input.clear();
     self.output.clear();
+  }
+
+  /// `reset` plus fresh network states. Allocates (new tract states): cold start only.
+  pub(super) fn reset_cold(&mut self) {
+    self.reset();
+    if let Err(e) = self.model.reset() {
+      log::warn!("[Denoise] DeepFilterNet reset failed: {e:#}");
+    }
   }
 }

@@ -352,6 +352,7 @@ impl MicChain {
     let leveler_boost_db = if s.leveler_on { self.leveler.gain_db() } else { 0.0 };
     self.ai_denoiser.set_gate_floor_extra_db(leveler_boost_db);
     self.ai_denoiser.set_pre_gain_db(leveler_boost_db);
+    self.ai_denoiser.set_aec_active(self.aec_state == AecState::Locked);
     self.ai_denoiser.process_samples(mic);
     #[cfg(feature = "debug-capture")]
     if let Some(cap) = self.capture.as_ref().filter(|_| capturing) {
@@ -460,7 +461,9 @@ impl MicChain {
     }
     self.block_counter = self.block_counter.wrapping_add(1);
     if self.block_counter.is_multiple_of(TELEMETRY_EVERY_BLOCKS) {
-      if self.load.end_window(self.ai_denoiser.active_model().is_heavy()) {
+      // Not in tests: they run on any CPU and in debug builds, where the swap would depend on the
+      // machine's speed (DPDFNet is slower than real time in debug). `DspLoad` is tested alone.
+      if self.load.end_window(self.ai_denoiser.active_model().is_heavy()) && !cfg!(test) {
         self.ai_denoiser.fall_back_overloaded();
       }
       if self.publishes {

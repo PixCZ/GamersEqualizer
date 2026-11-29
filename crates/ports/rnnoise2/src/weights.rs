@@ -220,7 +220,8 @@ fn read_i32(bytes: &[u8], at: usize) -> Option<i32> {
   Some(i32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
 }
 
-#[cfg(test)]
+// The blob tests corrupt the small `Little` blob.
+#[cfg(all(test, feature = "little"))]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing, reason = "tests")]
 mod tests {
   use super::*;

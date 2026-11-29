@@ -3924,3 +3924,528 @@ the app walks the Windows volume to an end.
   interleaved, median of 4 warm runs: DFN3 alone 1.60 -> 1.54 % of a core, DPDFNet alone 9.59 ->
   9.22 %, the whole denoiser with DFN3 on speech 3.28 -> 3.24 %. Cold cache + paced (2 runs each)
   within ±3 %, the run-to-run noise (Silero, which does not use tract, moved +11 %).
+
+## Milestone 73: Cheaper RNNoise, the leveler behind AEC3, quality scores; what was tried and dropped (2026-11-27 .. 2026-11-28)
+
+Branch `perf/ui-and-audio`, spec `docs/mic-optimizations-spec.md` (hypotheses checked one at a time on
+Windows; the voice must not get worse). Kept: steps 1 and 4. Dropped after measuring: steps 2A, 2B, 2C,
+2D and 3, FastEnhancer (step 5) and FireRedVAD. New in the tests: DNSMOS and AECMOS.
+
+### Kept: rnnoise2 faster, bit for bit (step 1, `1784a03`)
+
+- AVX-512 VNNI and AVX-VNNI int8 kernels (`vpdpbusd`): the inputs shifted by +128 to u8, with a
+  precomputed bias correction per row, so the sums equal the scalar reference (no saturation, they
+  fit in i32).
+- `voice_probability` skips `dense_out` (a pass for the voice probability only), with a register
+  accumulator for `vad_dense`.
+- `Model::Little` sits behind the `little` feature (on by default in `rnnoise2`, disabled via
+  `default-features = false` in `gamersequalizer-mic-chain`): the `apo` DLL is 1.55 MB smaller
+  (54.71 -> 53.15 MB; `apo-dist` fat LTO already dead-stripped the blob at 52.98 MB).
+- Measured on Ryzen 7 9800X3D (AVX-512 VNNI, median of 3 runs): `in_net` 0.66 -> 0.51 % of a core
+  (-23 %), `process_frame` 92 -> 60 µs, `voice_probability` 65 -> 51 µs, whole denoiser DFN3 speech
+  3.20 -> 3.10 %, DFN3 keys only 2.86 -> 2.74 %, DPDFNet speech 10.41 -> 10.14 %. Output bit-identical,
+  `private_report` identical.
+- rnnoise2's tests that use `Model::Little` (the three integration tests, the blob unit tests and
+  `stage_timing`) need the `little` feature (`required-features`, `cfg`), so `--no-default-features`
+  builds and runs the rest.
+
+### Kept: the leveler also learns from Silero behind active AEC3 (step 4, `8e7ddf7`)
+
+Behind `AecState::Locked`, AEC3's nonlinear suppressor hides the voice from `in_net`: in
+`20261109-205013` its key (`level_key`) caught 0.2 % of the speech blocks, and the leveler learned
+50 ms from 20 s of speech and stayed at +0.0 dB. `heard_level_voice` now also accepts 3 Silero chunks in
+a row over 0.95, only while AEC3 is locked, wherever `in_net` is the key: DFN3 and DPDFNet, and every
+model with the denoiser off. With RNNoise running, the leveler keeps going by RNNoise's own voice
+detection.
+
+- Outside active AEC3 nothing changes: `leveler_report`, `chain_report` and `private_report` are
+  identical. The gamer chain's golden test (now G3): second 7 is +0.17 dB louder, second 6 -0.001 dB,
+  word onsets unchanged.
+- The first safety check was partly circular. A voiceless block was one where Silero on the raw mic
+  stayed under 0.15. The raw mic holds the echo, so sung or spoken echo never counted as voiceless, and
+  that is where the risk lies. The `keys.wav` 0.0 % came from a loop that measured `level_key` only.
+  Measured again through the real `AiVoiceIsolator` + `VoiceLeveler`, with `aec_state` per block from
+  `vars.tsv`, and the voice and music sections taken from the capture times in this log instead of
+  from Silero:
+
+| Section                                    | Key without fallback | With fallback        | Leveler gain at the end |
+| ------------------------------------------ | -------------------- | -------------------- | ----------------------- |
+| `130319`, 3 windows of music alone         | 0.0 %                | 0.0 %                | unchanged               |
+| `130319`, 3 windows of voice under music   | 38.5 / 0.0 / 4.7 %   | 58.0 / 42.5 / 54.4 % | 16.1 -> 17.5 dB         |
+| `205013` 0.5-8.5 s (no voice)              | 0.0 %                | 0.0 %                | -                       |
+| `205013` 9-29 s, voice under music         | 0.8 %                | 48.3 %               | 0.0 -> 18.9 dB          |
+| `210655` music, music + bursts, 0.5-9 s    | 0.0 %                | 0.0 %                | -                       |
+| `210655` voice under music                 | 9.7 %                | 23.3 %               | 21.2 -> 23.0 dB         |
+| `keys.wav`, AEC forced on                  | 0.0 %                | 0.0 %                | -                       |
+| `whisper_scenario` whisper 20-24 s, forced | 1.2 %                | 1.2 %                | -                       |
+| `whisper_scenario` room 1-18 s             | 0.0 %                | 0.0 %                | -                       |
+
+- On the other 15 locked captures the final gain moved by -0.1 .. +1.5 dB; none started to learn from
+  the music.
+- Installed live on 2026-11-28 (DFN3, latency 49 ms, DSP load at most 12 %): it works.
+- Known limit, not fixed: a stale cached echo delay. In that live test a video played over the monitor
+  (DisplayPort). `aec_delay_cache.json` held 35.1 ms for this mic + monitor (saved 2026-11-21); the
+  real delay was 16.2 ms. The Realtek speakers have held 12.8 ms (±0.2) for a week across builds, so
+  builds do not move it; the monitor did. AEC3 reported Locked but removed nothing (ERLE 0.2 dB) until
+  the delay detector corrected it after 13 s of mic use. Meanwhile the leveler learned from the mix of
+  the user and the video's voice; the old key would have too (`in_net` 1.00 there). A lock (no
+  learning until the AEC shows it removes echo) was rejected: with headphones on the same output there
+  is no echo to show, so it would stop the leveler where nothing is wrong, and 13 s of an error that
+  corrects itself is the smaller harm. If it matters later: drop a cached delay when the reference
+  plays loud and ERLE stays near 0 for a few seconds. That touches only the AEC and cannot block the
+  leveler.
+- Far-end speech: every earlier capture had music. Silero hears a voice through AEC3's distortion,
+  so it might also hear what AEC3 leaves of a far-end voice. Recorded live on 2026-11-28
+  (`20261128-104006`, DFN3, leveler on):
+  - A talk video with no music played over the speakers for all 60 s (reference -35 .. -49 dBFS).
+  - The user spoke over it from about 20 s to 42 s and was silent the rest of the time.
+  - AEC3 was locked for 100 % of the capture but removed only 0.6-7.3 dB (ERLE), so a lot of the
+    far-end voice was left after it.
+  - Replayed with the scratch `test_data/private/far_end_voice_report.rs` (git-ignored; its header
+    says how to run it). Results per section:
+
+| Section                           | Key without fallback | With fallback | Live leveler learned |
+| --------------------------------- | -------------------- | ------------- | -------------------- |
+| 0-20 s, far-end voice only        | 0.0 %                | 0.0 %         | 0 ms                 |
+| 20-40 s, user over the far end    | 52-60 %              | 64-80 %       | 10.2 s               |
+| 40-45 s, end of the user's speech | 7.8 %                | 15.2 %        | 0.4 s                |
+| 45-60 s, far-end voice only       | 0.0 %                | 0.0 %         | 0 ms                 |
+
+  - No key fired on the far-end voice alone, and the leveler learned nothing from it.
+  - Under speech echo `in_net` still hears the user (52-60 %), unlike under music. The fallback adds
+    11-27 points. The replayed gain ends at 21.0 dB with the fallback and 20.6 dB without it.
+
+### Dropped: steps 2 and 3 (measured, reverted)
+
+| Hypothesis                            | Why dropped                                                                                                                        |
+| ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| 2A: `vad_out` off                     | DPDFNet word tails lost > 6 dB 47.6 -> 47.9 %; RNNoise soft syllables lost 0.3 -> 1.0-1.4 %                                        |
+| 2B: a stricter `vad_out`              | Already the mildest variant `(35, 0.03)` costs RNNoise 0.3 -> 0.9-1.2 %; gains nothing for DFN3                                    |
+| 2C: `rescue.net` and `out_net` as one | Saves 0.24 % CPU; `162331` loses more voice (4.5 -> 4.9 %); loud-window removal drops on `204900` (-3.0 dB) and `144824` (-2.7 dB) |
+| 2D: `vad_out` re-armed by input voice | Nothing for DFN3 / DPDFNet; RNNoise loses word tails and whispers, also keyed by `in_net`; see below                               |
+| 3: more RNNoise in `ClickRescue`      | At 0.80: 13/26 captures & `near_pause` > 6 dB (7.8 -> 8.6 %; tails 22.2 % at 0.85, 33.3 % at 1.00); pauses only +0.1-0.2 dB        |
+
+2D, tried after 2A-2C were dropped. `vad_out` opens on one frame over 0.3, then every frame over 0.02 re-arms
+its 500 ms window, so typing right after speech could hold the gate open for as long as it goes on. The
+change: a weak frame still counts as voice, but re-arms the window only while `vad` or Silero heard a voice
+within the model latency plus a margin (100 ms, then 500 ms). Measured with a temporary
+`out_rearm_report` (the same build with the old and the new rule) and the whole matrix against HEAD:
+
+- DFN3 and DPDFNet: no change, on the private keys or the public ones. Their output leaves too little
+  of the keys for weak frames to chain; where the gate opens on keys, a strong frame or the input
+  detectors open it, and 2D does not touch those.
+- RNNoise, public ESC-50 keys at -20 dBFS: typing after speech (from 1 s after the last word)
+  43.8 -> 28.5 % of frames with the gate open, keys alone 31.1 -> 21.0 %. On the private keys no change.
+- RNNoise's voice:
+  - At 100 ms: soft syllables lost 0.3 -> 0.9-1.2 % (`private_report`).
+  - At 500 ms those come back, but word tails lost > 6 dB 1.0 -> 1.3 % (`near_pause_report`, the same
+    at both margins).
+  - With Silero off, whispers under the closed gate 9 -> 50 % (`whisper_gate_report`).
+- The cause: with RNNoise the input detector is the 2017 network, which misses soft voice that only
+  `vad_out` hears, and the weak frames that chain the keys are the same ones that hold that voice.
+- Follow-up, also dropped: RNNoise keyed by `in_net` (RNNoise 0.2, which hears soft syllables far
+  better), first alone (A), then with 2D at 100 ms on top. With `in_net` as RNNoise's input detector the
+  leveler goes by `level_key` there too, as for the heavy models. That costs about 0.5 % of a core
+  more. DFN3 and DPDFNet are unchanged in both. RNNoise against HEAD:
+
+| RNNoise                                             | HEAD          | A             | A + 2D        |
+| --------------------------------------------------- | ------------- | ------------- | ------------- |
+| Soft syllables lost, `private_report` (worst mix)   | 1.7 %         | 1.4 %         | 1.9 %         |
+| Word tails lost > 6 dB, `near_pause_report`         | 1.0 %         | 1.0 %         | 1.3 %         |
+| Voice frames under a closed gate, `scenario_report` | 0.02 %        | 0.10 %        | 0.10 %        |
+| Whisper under the gate, Silero off                  | 9 %           | 8 %           | 22 %          |
+| Clicks at -10 dBFS, speech lost > 15 dB             | 0.0 %         | 0.0 %         | 0.5 %         |
+| Private keys, typing after speech (from 1 s, -20)   | 3.0 %         | 10.1 %        | 10.1 %        |
+| Public keys, typing after speech / keys alone       | 43.8 / 31.1 % | 43.8 / 33.6 % | 28.3 / 23.5 % |
+
+  - A alone cuts fewer soft syllables in `private_report` (0.9 -> 0.3 % at -20 dBFS), but word onsets
+    in `scenario_report` come under the closed gate more often. `in_net` reports a frame (10 ms) later
+    than RNNoise's own network, and RNNoise's output leads the gate by only 20 ms. A also holds the gate
+    open longer when the private keys go on after speech: `in_net`'s keep threshold (0.2) chains on
+    them.
+  - On top of A, 2D still cuts word tails and whispers, as it did on the 2017 detector.
+  - The whole-chain golden test (RNNoise + leveler) came out 0.6-8.7 dB quieter in seconds 1-5 with A:
+    `level_key` learns later than RNNoise's own detection did.
+
+### Dropped: FastEnhancer (step 5, offline only)
+
+FastEnhancer-B and -S (48 kHz). The wav-to-wav ONNX needs `SplitToSequence`, which tract 0.23.11
+lacks; the spectral `_spec.onnx` loads, with our own STFT / iSTFT (n_fft 1024, hop 512, periodic Hann).
+On clean speech the delay came out at exactly 512 samples and the level change at 0.00 dB, so the port
+is right. In real time it would add 1024 samples (21.3 ms). Measured as models alone, no gate, strength
+0.75, on the recordings of `private_report` and `near_pause_report`; CPU on AVX-512 (AVX2):
+
+| Model   | Latency | CPU, % of a core      | Soft syllables lost (-20 / -45 / -30 dBFS at SNR -10) | Speech lost > 15 dB | Tails lost > 6 dB | Pauses  | Keys alone -20 / -40 dBFS |
+| ------- | ------- | --------------------- | ----------------------------------------------------- | ------------------- | ----------------- | ------- | ------------------------- |
+| RNNoise | 20 ms   | 0.26 (0.27)           | 0.0 / 0.0 / 0.0 %                                     | 0.0 %               | 0.0 %             | 11.8 dB | 11.9 / 12.0 dB            |
+| DFN3    | 40 ms   | 1.59-1.72 (1.82-1.98) | 2.1 / 3.0 / 5.7 %                                     | 3.7 %               | 36.2 %            | 19.9 dB | 15.3 / 16.4 dB            |
+| DPDFNet | 60 ms   | 10.2 (10.6)           | 2.6 / 2.8 / 7.3 %                                     | 4.2 %               | 47.0 %            | 40.8 dB | 46.5 / 46.4 dB            |
+| FE-B    | 21.3 ms | 2.47 (2.88-2.99)      | 7.1 / 33.6 / 17.4 %                                   | 10.6 %              | 54.4 %            | 21.2 dB | 15.0 / 27.7 dB            |
+| FE-S    | 21.3 ms | 3.94 (5.22)           | 7.8 / 16.2 / 17.0 %                                   | 10.8 %              | 67.4 %            | 32.9 dB | 10.7 / 9.6 dB             |
+
+- FE-B has half of DFN3's latency, costs 0.7-1.1 points of a core more and loses about three times as
+  much voice; a quiet voice (-45 dBFS) loses a third of its soft syllables (it was trained at -25 ..
+  -10 dB). Against RNNoise: 9-10 dB more suppression in pauses for about 9 times the CPU, and RNNoise
+  loses no syllables. It has no knob like DFN3's thresholds to protect syllables. Not tried: FE with
+  the gate and DFN3's pre-gain. That needs it inside the isolator, which the spec rules out, and could
+  help only at -45 dBFS.
+- The scratch test stays in the git-ignored `test_data/private/models/fastenhancer/fe_report.rs`; it
+  runs again when included into `ai_denoiser/tests.rs` for a while.
+
+### Other models looked at, none worth a test
+
+- GigaEdge Enhance (MIT, 48 kHz, 32 ms window, 16 ms hop): hybrid48 scores DNSMOS 3.44 / PESQ 1.90
+  against DPDFNet2's 3.66 / 2.21 and costs more than DFN3.
+- OpenNC: about 10 % of a core. Inworld: 58 M parameters, 63 ms latency. EchoFree: no weights
+  published. DTLN-aec: 16 kHz only. TEN-VAD: a licence clause.
+- No dereverberation, bandwidth extension or personalized enhancement model with usable weights.
+
+### New in the tests: DNSMOS and AECMOS (`quality.rs`)
+
+Microsoft's scores that estimate listener ratings (1-5), test-only, in `test_data/quality/` with
+sources, licences and hashes. DNSMOS P.835 rates a noise suppressor's output: SIG the voice, BAK the
+noise left, OVRL overall. AECMOS 48 kHz rates an echo canceller: the echo left and every other
+degradation, weighted by who talks (near end, far end, both).
+
+- Ports of upstream's `dnsmos_local.py` and `aecmos.py` on tract 0.23.11 and rustfft. DNSMOS: our own
+  48 -> 16 kHz decimator, upstream's 9.01 s windows and polynomial fits, and also its rounding that
+  skips windows 7-23, 119-122, ... AECMOS: librosa's mel spectrogram rebuilt (periodic Hann, centred
+  frames padded by reflection as librosa 0.9 trained it, Slaney mels), the scenario markers, and the
+  model's last `Squeeze`, which has no `axes`, patched in the proto so tract loads it.
+- Checked against the Python originals (`test_data/quality/reference.py`, onnxruntime): AECMOS
+  exactly (echo kept 1.48 / cancelled 4.90), DNSMOS within 0.03 (speech_clean SIG 3.53 / BAK 4.16 /
+  OVRL 3.26 against 3.55 / 4.17 / 3.29; the resampler differs from soxr). Tests:
+  `test_dnsmos_matches_the_python_original`, `test_dnsmos_hears_keyboard_noise`,
+  `test_aecmos_matches_the_python_original`.
+- Limits: DNSMOS hears only up to 8 kHz and also hears the absolute level. AECMOS rates each signal
+  against its own peak, so an echo that is only quieter rates like the echo, and it rates at most 20 s.
+- `private_report` prints SIG / BAK / OVRL per model and gate. Private voice under private keys,
+  gate auto + lookahead, SIG / OVRL:
+
+| Voice, SNR       | Clean       | Mixed       | DFN3        | DPDFNet     | RNNoise     |
+| ---------------- | ----------- | ----------- | ----------- | ----------- | ----------- |
+| -20 dBFS, 0 dB   | 3.22 / 2.83 | 3.27 / 1.80 | 2.86 / 2.44 | 2.79 / 2.55 | 2.98 / 1.91 |
+| -45 dBFS, 0 dB   | 2.97 / 2.63 | 3.06 / 2.17 | 2.80 / 2.43 | 2.96 / 2.63 | 3.02 / 2.33 |
+| -30 dBFS, -10 dB | 3.34 / 3.03 | 2.39 / 1.44 | 2.95 / 2.05 | 2.60 / 2.34 | 2.97 / 1.92 |
+
+- It ranks DPDFNet first on OVRL in every mix (BAK 3.9-4.1) and RNNoise last (BAK 2.0-3.3), as the
+  pause suppression does. Under keys 10 dB over the voice, DPDFNet's SIG falls to 2.60 (DFN3 2.95,
+  RNNoise 2.97), the damage its 7.3 % lost soft syllables show. The lookahead scores 0.04-0.24 SIG
+  under plain auto in all 6 cells at SNR 0 (RNNoise at -20 dBFS: 3.22 -> 2.98) and 0.02-0.17 above
+  it in all 3 at SNR -10: one recording, not acted on.
+- `aec3::tests::capture_quality_report` (new): DNSMOS of every stage of the debug captures, and
+  AECMOS per 20 s for the raw mic (no AEC), the live AEC (`04_after_aec.wav`) and AEC3 as built now
+  (the capture replayed with its mic gains). Over the 27 captures:
+
+| Stage             | SIG  | BAK  | OVRL |
+| ----------------- | ---- | ---- | ---- |
+| 01 raw mic        | 2.46 | 3.15 | 2.06 |
+| 04 after AEC      | 2.50 | 3.55 | 2.11 |
+| 05 after denoiser | 2.50 | 3.98 | 2.14 |
+| 08 out            | 2.51 | 3.91 | 2.19 |
+
+| Who talks (60 segments of 20 s) | Segments | Echo: no AEC / live / now | Other: no AEC / live / now |
+| ------------------------------- | -------- | ------------------------- | -------------------------- |
+| Far end only                    | 7        | 3.81 / 4.48 / 4.50        | 5.00 / 5.00 / 5.00         |
+| Near end only                   | 18       | 5.00 / 5.00 / 5.00        | 3.17 / 3.24 / 3.20         |
+| Both                            | 35       | 2.95 / 3.97 / 4.04        | 3.60 / 3.03 / 3.30         |
+
+- The chain keeps the voice (SIG 2.46 -> 2.51) and takes the noise down (BAK +0.76); the EQ and the
+  leveler's gain after the denoiser give back 0.07 BAK. The lowest SIG at the output: `091611` (raw
+  2.81 -> 1.78 after the AEC, a 2026-11-07 build since replaced) and `205013` (voice under music: 3.18
+  -> 2.48 -> 2.18 -> 1.97, a loss at every stage).
+- With both talking, AEC3 as built now removes as much echo as the live builds did (4.04 / 3.97) and
+  harms the voice less (other 3.30 / 3.03; no AEC 3.60). Of the 35 segments, 25 differ by more than 0.5
+  somewhere. In most 2026-11-09 captures the build now is kinder to the voice (`205013` 0-20 s other
+  1.83 -> 3.81, `210655` 1.29 -> 3.77). In `122712`, `124950`, `125717` it leaves more echo (up to
+  4.88 -> 3.11) for a better voice. In the 2026-11-07 captures `101152` and `102403` it removes much more echo
+  (2.64 -> 4.18, 3.63 -> 4.83) at a cost to the voice (3.60 -> 2.73, 3.12 -> 1.52). Not acted on: who
+  talks comes from Silero on the raw mic, which also hears a far-end voice, and nothing was listened to.
+
+### Dropped: FireRedVAD (offline only)
+
+FireRedVAD's Stream-VAD (Apache 2.0) is a causal DFSMN at 16 kHz. It reads 80 Kaldi fbank features
+per 10 ms frame, normalized with its `cmvn.ark`, and carries caches between frames. It was tested as a
+stronger detector than Silero for two jobs: opening the gate and keying the leveler behind AEC3.
+
+- Port on tract 0.23.11:
+  - Kaldi's fbank rebuilt: int16 scale, DC removal, pre-emphasis 0.97, Povey window, 512-point FFT,
+    80 HTK mels over 20-8000 Hz, snip_edges.
+  - The CMVN read from the Kaldi binary matrix.
+  - On `speech_clean.wav` it matches kaldi-native-fbank + onnxruntime to 5 decimals.
+  - tract builds it only with `time` left symbolic. A fixed one-frame input fails with "Impossible to
+    unify Sym(time) with Val(1)".
+- CPU: 9.07 % of a core in tract and 3.90 % in onnxruntime on one thread (390 µs per frame). Silero
+  takes 0.14 %, so FireRedVAD costs 28-65 times as much.
+- On clean speech, blocks over 0.5: FireRedVAD 51.4 %, Silero 55.1 %.
+
+Noise alone. Silero's 99.9th percentile equals its maximum in every row, so it is left out:
+
+| Noise alone                 | FireRed max | FireRed 99.9th | FireRed blocks over 0.15 / 0.3 / 0.5 | Silero max | Silero blocks over 0.15 / 0.3 / 0.5 |
+| --------------------------- | ----------- | -------------- | ------------------------------------ | ---------- | ----------------------------------- |
+| ESC-50 keyboard at -20 dBFS | 0.578       | 0.468          | 1.00 / 0.37 / 0.03 %                 | 0.080      | 0.00 / 0.00 / 0.00 %                |
+| ESC-50 keyboard at -30 dBFS | 0.579       | 0.464          | 0.80 / 0.33 / 0.07 %                 | 0.109      | 0.00 / 0.00 / 0.00 %                |
+| ESC-50 keyboard at -45 dBFS | 0.514       | 0.414          | 0.70 / 0.27 / 0.03 %                 | 0.167      | 0.10 / 0.00 / 0.00 %                |
+| `keys.wav`                  | 0.528       | 0.412          | 0.26 / 0.13 / 0.03 %                 | 0.059      | 0.00 / 0.00 / 0.00 %                |
+
+Private speech under private keys, % of loud / soft speech blocks heard at each threshold. Neither
+detector fired in the far pauses:
+
+| Voice, SNR       | FireRed 0.15 | FireRed 0.30 | FireRed 0.50 | Silero 0.15 | Silero 0.30 | Silero 0.50 |
+| ---------------- | ------------ | ------------ | ------------ | ----------- | ----------- | ----------- |
+| -20 dBFS, 0 dB   | 95.4 / 87.0  | 94.0 / 83.7  | 91.4 / 79.5  | 97.6 / 95.7 | 96.4 / 92.9 | 95.8 / 88.9 |
+| -45 dBFS, 0 dB   | 94.4 / 84.0  | 91.6 / 80.3  | 90.0 / 73.7  | 97.6 / 93.4 | 96.0 / 89.6 | 95.2 / 86.1 |
+| -30 dBFS, -10 dB | 88.6 / 74.4  | 82.8 / 63.7  | 75.8 / 53.9  | 95.6 / 89.9 | 93.8 / 86.4 | 92.2 / 83.8 |
+
+`whisper_scenario.wav`, % of blocks heard in each section (whisper / room / voice A / voice B /
+alternate):
+
+| Rule                                             | FireRed                       | Silero                        |
+| ------------------------------------------------ | ----------------------------- | ----------------------------- |
+| Gate opener, p > 0.15                            | 89.2 / 0 / 92.0 / 88.5 / 45.1 | 87.2 / 0 / 94.8 / 91.2 / 25.9 |
+| Gate opener, p > 0.30                            | 87.0 / 0 / 89.8 / 86.8 / 39.7 | 77.2 / 0 / 94.0 / 90.5 / 22.0 |
+| Gate opener, p > 0.50                            | 84.0 / 0 / 87.5 / 84.8 / 29.3 | 59.0 / 0 / 94.0 / 90.5 / 20.1 |
+| Leveler key, Silero as shipped (0.95 x 3 chunks) | -                             | 0.0 / 0 / 87.2 / 88.0 / 10.4  |
+
+FireRedVAD as the leveler's key, frames in a row over a threshold:
+
+| FireRed key | Whisper | Voice A / B   |
+| ----------- | ------- | ------------- |
+| > 0.90 x 6  | 47.0 %  | 65.0 / 65.5 % |
+| > 0.90 x 10 | 37.8 %  | 57.0 / 59.5 % |
+| > 0.95 x 6  | 36.0 %  | 58.0 / 62.0 % |
+| > 0.95 x 10 | 25.2 %  | 49.0 / 55.0 % |
+| > 0.98 x 6  | 16.2 %  | 53.0 / 52.5 % |
+| > 0.98 x 10 | 8.2 %   | 44.2 / 43.5 % |
+
+Behind AEC3 in the speaker captures (`04_after_aec.wav` through a 70 Hz high-pass), no rule fired in
+any of the 26386 voiceless blocks. Share of the voice sections where the key fired:
+
+| Key                          | `130319` 10-29 s | `205013` 9-29 s | `210655` 10-48 s |
+| ---------------------------- | ---------------- | --------------- | ---------------- |
+| Silero as shipped (0.95 x 3) | 19.2 %           | 48.6 %          | 24.8 %           |
+| FireRed > 0.90 x 6           | 12.2 %           | 35.0 %          | 11.0 %           |
+| FireRed > 0.98 x 10          | 4.0 %            | 16.5 %          | 2.5 %            |
+
+- As the gate opener it is not safe with keys: on keyboard noise alone it reaches 0.51-0.58, so it
+  would need a threshold near 0.6. Already at 0.5 it hears 16 to 36 points fewer soft syllables under
+  keys than Silero at 0.15.
+- As the leveler's key behind AEC3, every rule hears the whisper, where Silero hears 0 %, and it
+  catches less voice than Silero in all three captures.
+- Its one strength is whisper at a high threshold: 84 % of the whisper at 0.5, Silero 59 %. The gate
+  opener uses 0.15, where both hear about as much (89.2 / 87.2 %).
+- The scratch test stays in the git-ignored `test_data/private/models/firered/firered_report.rs`. Its
+  header says how to include it again.
+
+### Follow-ups (2026-11-28)
+
+#### The 2017 RNNoise network as a voice detector only (`crates/vendor/nnnoiseless`)
+
+`out_net` and `ClickRescue`'s detector read only the voice probability of the 2017 network and threw
+the denoised audio away. nnnoiseless is now a vendored fork with `DenoiseState::voice_probability`:
+the frame analysis, `input_dense`, `vad_gru` and `vad_output`, without `noise_gru`, `denoise_gru` and
+`denoise_output` (95 % of the network's multiply-adds), the pitch filter, the gains and the inverse
+FFT. The probability is the same as `process_frame`'s bit for bit
+(`voice_probability_matches_process_frame`); the fork adds no `unsafe`.
+
+Ryzen 7 9800X3D, `cpu_breakdown_report`, median of 3 runs, % of a core:
+
+| Part                      | Before | After | Change |
+| ------------------------- | ------ | ----- | ------ |
+| `out_net` (2017 VAD)      | 0.27   | 0.15  | -44 %  |
+| Denoiser, RNNoise, speech | 0.68   | 0.56  | -18 %  |
+| Denoiser, RNNoise, keys   | 0.67   | 0.59  | -12 %  |
+| Denoiser, DFN3, speech    | 3.10   | 2.88  | -7 %   |
+
+For DFN3 that is the CPU 2C would have saved, with no voice lost.
+
+#### A cached echo delay moves sooner (`DelayEstimator`, `d772d96`)
+
+A delay cached from an earlier session and not yet confirmed now moves after 2 agreeing windows
+(`CONFIRM_FIRST`, as a fresh lock), not 3 (`CONFIRM_SWITCH`). Once one window in this session agrees
+with it, it needs 3 again. Dropping the cached delay when the ERLE stays near 0 was rejected: of the
+20 locked captures, 5 valid speaker captures (`205013`, `210655`, `115931`, `124950`, `125717`) keep
+the linear ERLE under 1 dB for 11-60 s.
+
+#### DNSMOS aligned, `205013` replayed (`d772d96`)
+
+`private_report` now scores the output from `lag` on, so the lookahead's delay no longer costs it
+DNSMOS points. The SIG drop of 0.04-0.24 for auto + lookahead in the table above was that delay:
+aligned, all 9 cells are within 0.00-0.03 SIG of plain auto (RNNoise -20 dBFS / 0 dB: 3.18 and
+3.18).
+
+Replaying `20261109-205013` from `04_after_aec.wav` (SIG 2.48) with the Silero key behind AEC3 (Step
+4): the leveler learns +19.1 dB instead of +0.0 dB, SIG / OVRL 2.10 / 1.81 against the live 1.97 /
+1.68. The rest of the SIG loss is AEC3's distortion, already in `04_after_aec.wav`, recorded while
+`aec.set_mic_gain_db` had no learned level yet.
+
+#### DPDFNet 24 % cheaper, output unchanged (`dpdfnet.rs`)
+
+`dpdfnet::tests::op_profile_report` (`#[ignore]`d, like `deep_filter`'s
+`f16_weights_op_profile_report`) times every op of the model in tract 0.23.11. Where the time went:
+
+- The 8 `GruSeq` ops (hidden 64, 48 or 40 steps, 352 steps a frame): 372.9 µs, 38 % of the op time,
+  on AVX-512 and 323.6 µs on AVX2, so AVX-512 was 49 µs slower. Three causes in tract:
+  `GruSeq::declutter` skips hidden <= 64 and leaves `X * W^T` on ndarray's unpacked `dot`; for
+  m 192, k 64, n 1 tract picks the AVX-512 `128x1` kernel, which computes 256 rows for 192 (the AVX2
+  `64x1` fits exactly); and every call allocates about 10 times and repacks R, dispatches the
+  kernel and copies slices on every step. `gru_seq.rs` also hardcodes `packing: 0`, so R cannot be
+  f16 without patching tract.
+- The 4 `OptBinChain` (Mul + Add) of `ln_inter` (`[40, 64]`, `[48, 64]`): 41.9 µs. Their `[1, 64]`
+  constants have strides `[1, 1]`, not `[64, 1]`, so `OptBinChain::eval` takes ndarray's generic
+  broadcast, 4 times slower than the `[1, 40/48, 64]` of `ln_intra`.
+- Why f16 weights gained only 0-3 %: the 30 `OptMatMul` m 256, k 256, n 1 drop from 73.7 to 48.2 µs,
+  but the small m 16 / 32 / 60 products have no AVX-512 f16 kernel and fall back to the f32 `32x1`
+  one (+7 µs), and `GruSeq` (800 KB) and the n 40 / 48 products of `inter_gru` (720 KB, 118 µs) stay
+  f32.
+- Left as they are: `OptMatMul` m 1, k 192, n 480 (19.1 µs, the `8x8` kernel wastes 7 of 8 rows);
+  tract splitting the GRU `Gemm`s three ways (the packing is shared already); int8 weights (a risk to
+  the voice, and the dequantization costs about what it saves on 64 x 64 matrices).
+
+Changed, without a tract fork or a new dependency:
+
+- `project_gru_seqs`: moves `GruSeq`'s `X * W^T + Wb` into `EinSum` + `Add` before declutter, as tract
+  does for hidden > 64.
+- `normalize_const_strides`: after `into_optimized()` rebuilds the 13 f32 constants with other
+  strides; `ln_inter` drops from 41.9 to about 4 µs.
+- `FastGruSeq64`: replaces the 8 projected hidden 64, batch 1 `GruSeq`s. R is stored transposed as
+  `[3][64][64]`; the step loop allocates nothing (only the two output tensors per call) and uses
+  tract's own `Sigmoid` and `Tanh`, built for AVX-512, AVX2 + FMA or plain code. AVX-512: 8 x
+  `GruSeq` 372.9 µs -> 118.7 µs plus 49.9 µs for the projected `EinSum`; AVX2: 323.6 -> 131.9 + 78.7
+  µs.
+
+`op_profile_report`, median of 5 x 400 frames, Ryzen 7 9800X3D (AVX2: `TRACT_CPU_ISA=-avx512f`):
+
+| Model            | AVX-512, µs / frame | AVX-512, % of a core | AVX2, µs / frame | AVX2, % of a core |
+| ---------------- | ------------------- | -------------------- | ---------------- | ----------------- |
+| tract as is, f32 | 963.1               | 9.63                 | 987.0            | 9.87              |
+| tract as is, f16 | 936.1               | 9.36                 | 986.5            | 9.87              |
+| Optimized, f32   | 711.2               | 7.11                 | 825.2            | 8.25              |
+| Optimized, f16   | 706.4               | 7.06                 | 809.2            | 8.09              |
+
+The whole chain, `cpu_breakdown_report`, median of 3 runs, AVX-512, f16, % of a core. "Before" is
+from milestones 72 / 73 with this report; the 10.2 in the FastEnhancer table above is the model
+alone in another test:
+
+| Part                       | Before | After | Change          |
+| -------------------------- | ------ | ----- | --------------- |
+| DPDFNet alone              | 9.22   | 7.00  | -2.22 (-24 %)   |
+| Denoiser, DPDFNet, speech  | 10.14  | 7.82  | -2.32 (-23 %)   |
+| Denoiser, DPDFNet, keys    | -      | 7.80  | -               |
+
+- The output stays the same: `test_graph_opts_stay_close_to_stock_tract` compares it with tract as
+  is (largest difference 1.4e-8, 94.3 dB under the signal; the test asks for 80 dB), and
+  `test_f16_weights_stay_close_to_f32` passes. `private_report` (with DNSMOS), `near_pause_report`
+  (tails > 6 dB 47.6 %, speech > 15 dB 4.2 %), `whisper_gate_report` and `leveler_report` did not
+  change.
+- To offer tract upstream, not forked: `OptBinChain`'s natural-stride check should ignore axes of
+  length 1; `GruSeq` should project from a smaller hidden size than 64, pass `packing: *packing`
+  instead of 0 and keep its scratch buffers between calls and steps; AMD `avx512_mmv_f32` should not
+  pick `128x1` when m 192 wastes a third of the rows (`64x1` is 43 µs faster there).
+
+#### `crates/ports/` split, `silero_vad` AVX2+FMA, `nnnoiseless` on `realfft`, `deep_filter` silence NaN guard
+
+- Moved our two pure-Rust ports (`rnnoise2`, `silero_vad`) from `crates/vendor/` to `crates/ports/`
+  and into `[workspace] members` (with `opt-level = 2` in `dev` so workspace tests stay fast),
+  leaving only third-party forks (`deep_filter`, `nnnoiseless`, `egui-wgpu`) in `crates/vendor/`.
+  `check.ps1` and `release.yml` pass `--target-dir target` to the two excluded vendor test runs,
+  removing ~2.7 GB of duplicate `crates/vendor/*/target` trees and two extra `Cargo.lock` files.
+- `silero_vad`: added runtime-dispatched AVX2+FMA `dot` (`crates/ports/silero_vad/src/dot.rs`).
+  Cost with the 48 kHz front end dropped from 0.16 % to 0.10 % of a core (-37.5 %; max diff vs
+  onnxruntime 1.19e-6).
+- `nnnoiseless`: replaced `easyfft` + `once_cell` with `realfft` + `std::sync::OnceLock` and a
+  preallocated scratch buffer on `DenoiseFeatures`, removing `easyfft`, `generic_singleton`,
+  `anymap3`, `array-init` and `parking_lot 0.12` from the APO DLL.
+- `deep_filter`: clamped `band_unit_norm{,_t}` smoothing state at `1e-30` (prevents `0 / 0 = NaN`
+  after ~78 s of digital silence under FTZ and x86 subnormal slowdowns), added `DfTract::reset`
+  (fresh tract `SimpleState` via `plan().spawn()`, clearing both rolling spectrogram buffers and
+  overlap-add memory while keeping learned room normalization so wake-from-sleep does not dip),
+  and dropped unused `logging.rs` (`crossbeam-channel`).
+
+#### GTCRN offline test (`gtcrn_simple.onnx`, 16 kHz, 523 KB)
+
+Tested `gtcrn_simple.onnx` (48k params, 33 MMAC/s, 16 kHz, 512-pt STFT / 256 hop = 16 ms, sqrt-Hann
+window, from `sherpa-onnx` / `Xiaobin-Rong/gtcrn`, DNS3 checkpoint) in `tract 0.23.11` (`--release`,
+Ryzen 7 9800X3D) against `nnnoiseless` (RNNoise 2017) and stock-threshold `DeepFilterNet 3` (`f16`).
+All 48 kHz <-> 16 kHz conversions used an anti-aliased windowed-sinc resampler.
+
+CPU in `tract 0.23.11` (668 optimized nodes, 16 ms hop):
+
+| Model                 | Band   | Size   | CPU (% of a core) | Notes                                            |
+| --------------------- | ------ | ------ | ----------------- | ------------------------------------------------ |
+| RNNoise (nnnoiseless) | 48 kHz | 86 KB  | 0.27 %            | 10 ms frame, hand-written Rust                   |
+| DeepFilterNet 3 (f16) | 48 kHz | 7.8 MB | 0.93 %            | 10 ms hop, `tract 0.23.11` + `f16_weights`       |
+| GTCRN (`tract` f32)   | 16 kHz | 523 KB | 1.90-2.08 %       | 16 ms hop; `f16_weights` saves 1.5 KB (2.22 %)   |
+
+Op-level profile of GTCRN in `tract 0.23.11` (303.9 µs / 16 ms frame = 1.90 % of a core):
+`GruSeq` (8 ops, 90.1 µs / 29.7 % — the same small-hidden `GruSeq` allocation/repacking overhead
+seen in DPDFNet), `OptMatMul` (57 ops, 39.9 µs), `OptMatMulPack` (55 ops, 18.2 µs), `Slice` (64 ops,
+15.6 µs), `GT` (15 ops, 14.8 µs), `GruEpilogue` (10 ops, 14.5 µs), `IntoShape` (92 ops, 13.3 µs).
+A hand-written pure-Rust port (~48k params) would avoid the 668-node tract overhead (~0.2-0.3 % of a
+core expected), whereas stock `tract` runs it 2x slower than DFN3 `f16`.
+
+Quality on `test_data/denoise/speech_clean.wav` and `1-137-A-32.wav` (mechanical keys). Keys-only
+RMS suppression: GTCRN 15.2 dB, RNNoise 19.6 dB, DFN3 28.8 dB (GTCRN leaves a ~-54 dBFS residual
+floor on isolated keys instead of hard-gating). DNSMOS P.835 (`SIG / BAK / OVRL`, 16 kHz):
+
+| Scenario            | Raw                | RNNoise            | GTCRN              | DFN3 (stock thr.)  |
+| ------------------- | ------------------ | ------------------ | ------------------ | ------------------ |
+| Speech + keys       | 3.33 / 2.12 / 2.51 | 2.93 / 3.10 / 2.67 | 2.94 / 3.99 / 3.10 | 2.20 / 3.06 / 2.05 |
+| Speech + white hiss | 3.24 / 2.03 / 2.30 | 3.22 / 3.62 / 3.21 | 3.05 / 4.00 / 3.21 | 2.84 / 3.80 / 2.94 |
+| Clean speech        | 3.52 / 4.16 / 3.77 | 3.54 / 4.17 / 3.79 | 3.56 / 4.20 / 3.83 | 3.43 / 4.13 / 3.66 |
+
+Same clips rated at full 48 kHz with Microsoft's **SIGMOS** (`microsoft/SIG-Challenge`,
+`model-sigmos_1697718653_41d092e8-epo-200.onnx`, run in `tract 0.23.11` after replacing its single
+rank-check `If_53` node with `then_branch`), with DFN3 using our shipped `-20 / 25 dB` thresholds
+(`COL / DISC / NOISE / SIG / OVRL`):
+
+| Scenario            | Raw                              | RNNoise (48 kHz)                 | GTCRN (16k -> 48k)               | DFN3 (-20 / 25 dB)               |
+| ------------------- | -------------------------------- | -------------------------------- | -------------------------------- | -------------------------------- |
+| Speech + keys       | 3.01 / 2.96 / 2.34 / 1.97 / 1.99 | 3.60 / 3.60 / 3.61 / 2.95 / 2.60 | 3.31 / 3.15 / 3.36 / 3.23 / 2.87 | 3.86 / 3.67 / 4.18 / 3.47 / 2.99 |
+| Speech + white hiss | 3.11 / 4.70 / 1.03 / 3.11 / 1.62 | 2.37 / 2.82 / 1.80 / 2.44 / 1.71 | 2.83 / 3.21 / 3.60 / 2.65 / 2.22 | 3.59 / 4.07 / 4.18 / 3.35 / 3.03 |
+| Clean speech        | 4.03 / 4.20 / 4.49 / 3.79 / 3.39 | 3.99 / 4.02 / 4.46 / 4.05 / 3.61 | 4.34 / 4.11 / 4.50 / 4.38 / 3.99 | 3.94 / 3.95 / 4.27 / 3.81 / 3.35 |
+
+- Why GTCRN looks much better than RNNoise in GitHub benchmarks: on speech under keyboard noise or
+  hiss it beats RNNoise in both DNSMOS (`OVRL 3.10` vs `2.67`) and 48 kHz SIGMOS (`OVRL 2.87` vs
+  `2.60` on keys, `2.22` vs `1.71` on hiss).
+- Why not adopted for any role here: once DFN3 runs with our shipped `-20 / 25 dB` thresholds and
+  is scored at 48 kHz, DFN3 beats GTCRN on every noisy dimension (`COL 3.86` vs `3.31`, `NOISE 4.18`
+  vs `3.36`, `OVRL 2.99` vs `2.87` on keys; `3.03` vs `2.22` on hiss) while running **2x faster** in
+  `tract 0.23.11` (`0.93 %` vs `2.08 %` of a core). GTCRN also has no VAD head (cannot replace
+  `rnnoise2`, `nnnoiseless`, or `silero_vad` in detector roles) and its 32 ms window + 16 kHz
+  resampling rules it out for sidetone. Worth revisiting only if a native 48 kHz checkpoint appears.
+
+## Milestone 74: DPDFNet's GRUs carried state between frames (2026-11-28)
+
+**Found by** the gamer chain test run with DPDFNet as well as DFN3: a word after a 400 ms pause lost
+12.1 dB of its first 30 ms (DFN3 1.5 dB). Without the chain it was the same, worse over digital
+silence (10-35 dB lost over the first ~150 ms of a word) and at every input level.
+
+**Cause.** tract runs ONNX GRUs as streams: `GruSeq` (and the `Scan` it replaces) keeps its hidden
+state in the session and uses `initial_h` only on the first call (`reset_every_turn: false`, set by
+tract-onnx's GRU). DPDFNet's four bidirectional GRUs run across frequency inside one frame, and
+the state over time is the model's own `state` input, so every frame after the first started its
+frequency sweep from the last frame's top band. Found by checking the port against onnxruntime on
+the same spectra: one call from any state matches to 1e-5, but the state handed on diverges from
+frame 1, and a runner spawned fresh per frame matches again. The graph rewrites and the f16
+weights were not involved. DFN3 relies on that stream behaviour (its fork keeps the network state
+in tract), so it stays as it was.
+
+**Fix.** `seed_grus_every_call` sets `reset_every_turn` on every `GruSeq` / `Scan` of DPDFNet's
+graph in `load_decluttered`. Since then the port follows onnxruntime frame by frame. Regression test:
+`test_reset_matches_a_fresh_engine` (a cold reset left the GRU carry behind; it fails without the fix).
+
+| DPDFNet                                       | Before         | After           |
+| --------------------------------------------- | -------------- | --------------- |
+| Gamer chain, worst word onset cut             | 12.1 dB        | 3.7 dB          |
+| Quiet voice (-58 dBFS), level kept            | -2.7 dB        | -0.1 dB         |
+| Hammered clicks, frames lost > 15 dB          | 1.4 %          | 0.7 %           |
+
+CPU is unchanged (`cpu_breakdown_report`, median of 3, AVX-512, f16, % of a core): DPDFNet alone
+6.94, the denoiser with DPDFNet 7.75 on speech (7.67 before the fix, within the spread of a run) and
+7.67 on keys. Against 0.4.2 (10.30) that is -25 %, the figure in the release notes.
+
+Every other DPDFNet test passes unchanged; its thresholds and the SIGMOS / near-pause numbers in
+earlier milestones were measured on the faulty port and are stale. Tests that ran only with DFN3
+now run with DPDFNet too: switching back to the model, the quiet voice with pre-gain (which applies
+to DFN3 only), hammered clicks (no click rescue for DPDFNet) and the gamer chain.

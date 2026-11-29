@@ -36,7 +36,7 @@ blob = b"SVAD6\0\0\0"
 for name in ORDER:
   t = init[name].astype("<f4").ravel()
   blob += struct.pack("<I", t.size) + t.tobytes()
-out = os.path.join(root, "crates/vendor/silero_vad/models/silero_vad_v6.bin")
+out = os.path.join(root, "crates/ports/silero_vad/models/silero_vad_v6.bin")
 open(out, "wb").write(blob)
 open(out + ".sha256", "w", newline="\n").write(hashlib.sha256(blob).hexdigest() + "\n")
 print(len(blob), "bytes, source sha256", hashlib.sha256(open(model_path, "rb").read()).hexdigest())
