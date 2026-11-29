@@ -92,8 +92,9 @@ impl OutputEq {
       return;
     };
     let s = &self.settings;
-    let enabled_stages =
-      |bands: &[BiquadBand]| -> Vec<BiquadBand> { expand_slopes(bands).into_iter().filter(|b| b.enabled).collect() };
+    let enabled_stages = |bands: &[BiquadBand]| -> Vec<BiquadBand> {
+      expand_slopes(bands).into_iter().filter(BiquadBand::is_effective).collect()
+    };
     let hp = self
       .headphone_profile()
       .filter(|_| s.enabled && s.headphone_enabled)
@@ -172,8 +173,10 @@ impl OutputEq {
   /// preamp turns the output's volume change into the channel's own.
   fn stream_eq(&mut self, bus: StreamBus, game_applied: &[BiquadBand], out_preamp_db: f32) -> (Vec<BiquadBand>, f32) {
     let (_, own) = self.bus_layers(bus);
-    let mut stages: Vec<BiquadBand> =
-      expand_slopes(&own.map(|p| p.bands.clone()).unwrap_or_default()).into_iter().filter(|b| b.enabled).collect();
+    let mut stages: Vec<BiquadBand> = expand_slopes(&own.map(|p| p.bands.clone()).unwrap_or_default())
+      .into_iter()
+      .filter(BiquadBand::is_effective)
+      .collect();
     stages.extend(invert_bands(game_applied));
     if stages.len() > MAX_STREAM_EQ_BANDS {
       warn!("[OutputEq] {bus:?} stream EQ: {} stages, only the first {MAX_STREAM_EQ_BANDS} are applied", stages.len());

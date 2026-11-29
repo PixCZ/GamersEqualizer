@@ -124,6 +124,11 @@ impl BiquadBand {
     matches!(self.filter_type, FilterType::HighPass | FilterType::LowPass)
   }
 
+  /// True when the band is enabled and actually alters the signal (not a 0 dB gain band).
+  pub fn is_effective(&self) -> bool {
+    self.enabled && !(self.filter_type.uses_gain() && self.gain_db.abs() < UNITY_GAIN_EPS_DB)
+  }
+
   /// How many biquads this band becomes in the audio engine.
   pub fn stages(&self) -> usize {
     self.butterworth_qs().map_or(1, |qs| qs.len())
@@ -154,14 +159,17 @@ pub fn expand_slopes(bands: &[BiquadBand]) -> Vec<BiquadBand> {
   out
 }
 
+/// Gain bands within this distance of 0 dB are unity (no-op) and skipped before sending to APOs.
+const UNITY_GAIN_EPS_DB: f32 = 1e-4;
+
 /// Biquads that undo `bands` exactly: peak and shelf stages with the gain negated (that swaps
 /// numerator and denominator; `alpha` doesn't depend on the gain). Low/high-pass and notch
 /// can't be undone (infinite gain where they cut) and are left out, so they still apply.
-/// Disabled bands are dropped. Works on expanded bands, so steep cuts count per stage.
+/// Disabled and 0 dB unity bands are dropped. Works on expanded bands, so steep cuts count per stage.
 pub fn invert_bands(bands: &[BiquadBand]) -> Vec<BiquadBand> {
   expand_slopes(bands)
     .into_iter()
-    .filter(|b| b.enabled && b.filter_type.uses_gain())
+    .filter(|b| b.is_effective() && b.filter_type.uses_gain())
     .map(|b| BiquadBand { gain_db: -b.gain_db, ..b })
     .collect()
 }
@@ -452,5 +460,21 @@ mod tests {
     assert_eq!(VadType::from_u32(1), Some(VadType::Game));
     assert_eq!(VadType::from_u32(2), Some(VadType::Chat));
     assert_eq!(VadType::from_u32(99), None);
+  }
+
+  #[test]
+  fn unity_gain_bands_are_not_effective_and_omitted_from_invert() {
+    let flat_pk = BiquadBand { filter_type: FilterType::Peaking, gain_db: 0.0, ..BiquadBand::default() };
+    let tiny_ls = BiquadBand { filter_type: FilterType::LowShelf, gain_db: 5e-5, ..BiquadBand::default() };
+    let real_pk = BiquadBand { filter_type: FilterType::Peaking, gain_db: 3.5, ..BiquadBand::default() };
+    let hp = BiquadBand { filter_type: FilterType::HighPass, gain_db: 0.0, ..BiquadBand::default() };
+    assert!(!flat_pk.is_effective());
+    assert!(!tiny_ls.is_effective());
+    assert!(real_pk.is_effective());
+    assert!(hp.is_effective(), "non-gain filters stay effective at gain_db == 0");
+
+    let inv = invert_bands(&[flat_pk, tiny_ls, real_pk, hp]);
+    assert_eq!(inv.len(), 1);
+    assert!((inv[0].gain_db + 3.5).abs() < 1e-6);
   }
 }

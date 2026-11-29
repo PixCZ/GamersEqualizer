@@ -1,5 +1,6 @@
 use gamersequalizer_common::biquad::BiquadCoefficients;
 use gamersequalizer_common::profile::{BiquadBand, expand_slopes};
+use std::sync::OnceLock;
 
 pub const FREQ_POINTS_COUNT: usize = 512;
 pub const MIN_FREQ: f32 = 20.0;
@@ -21,19 +22,29 @@ pub struct CombinedEngineResult {
   pub max_boost_db: f32,
 }
 
+/// Cached 512 log-spaced frequencies from 20 Hz to 20,000 Hz (computed once).
+pub fn log_frequencies() -> &'static [f32; FREQ_POINTS_COUNT] {
+  static FREQS: OnceLock<[f32; FREQ_POINTS_COUNT]> = OnceLock::new();
+  FREQS.get_or_init(|| {
+    let log_min = MIN_FREQ.ln();
+    let log_max = MAX_FREQ.ln();
+    let step = (log_max - log_min) / (FREQ_POINTS_COUNT - 1) as f32;
+    std::array::from_fn(|i| (log_min + i as f32 * step).exp())
+  })
+}
+
 /// Calculate 512 log-spaced frequencies from 20 Hz to 20,000 Hz
 pub fn generate_log_frequencies() -> Vec<f32> {
-  let log_min = MIN_FREQ.ln();
-  let log_max = MAX_FREQ.ln();
-  let step = (log_max - log_min) / (FREQ_POINTS_COUNT - 1) as f32;
-
-  (0..FREQ_POINTS_COUNT).map(|i| (log_min + i as f32 * step).exp()).collect()
+  log_frequencies().to_vec()
 }
 
 /// Evaluate frequency response curve for a slice of bands
 pub fn evaluate_bands_response(bands: &[BiquadBand], frequencies: &[f32], sample_rate: f32) -> Vec<f32> {
-  let active_coefs: Vec<BiquadCoefficients> =
-    expand_slopes(bands).iter().filter(|b| b.enabled).map(|b| BiquadCoefficients::from_band(b, sample_rate)).collect();
+  let active_coefs: Vec<BiquadCoefficients> = expand_slopes(bands)
+    .iter()
+    .filter(|b| b.is_effective())
+    .map(|b| BiquadCoefficients::from_band(b, sample_rate))
+    .collect();
 
   frequencies.iter().map(|&f| active_coefs.iter().map(|c| c.response_db_at(f, sample_rate)).sum::<f32>()).collect()
 }
@@ -44,10 +55,11 @@ pub fn compute_combined_engine(
   layer_b_bands: &[BiquadBand],
   sample_rate: f32,
 ) -> CombinedEngineResult {
-  let frequencies = generate_log_frequencies();
+  let freq_slice = log_frequencies();
+  let frequencies = freq_slice.to_vec();
 
-  let layer_a_gains = evaluate_bands_response(layer_a_bands, &frequencies, sample_rate);
-  let layer_b_gains = evaluate_bands_response(layer_b_bands, &frequencies, sample_rate);
+  let layer_a_gains = evaluate_bands_response(layer_a_bands, freq_slice, sample_rate);
+  let layer_b_gains = evaluate_bands_response(layer_b_bands, freq_slice, sample_rate);
 
   let mut combined_gains = Vec::with_capacity(FREQ_POINTS_COUNT);
   let mut max_boost = 0.0f32;

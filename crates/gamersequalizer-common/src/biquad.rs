@@ -52,9 +52,13 @@ impl FilterState {
     self.z2.reserve(len.saturating_sub(self.z2.len()));
   }
 
-  fn resize_and_zero(&mut self, len: usize) {
+  fn resize(&mut self, len: usize) {
     self.z1.resize(len, 0.0);
     self.z2.resize(len, 0.0);
+  }
+
+  fn resize_and_zero(&mut self, len: usize) {
+    self.resize(len);
     self.reset();
   }
 
@@ -188,10 +192,9 @@ impl BiquadCoefficients {
   /// Complex frequency response magnitude in decibels at frequency f
   pub fn response_db_at(&self, freq: f32, sample_rate: f32) -> f32 {
     let w = 2.0 * PI * freq / sample_rate;
-    let cos_w = w.cos();
-    let sin_w = w.sin();
-    let cos_2w = (2.0 * w).cos();
-    let sin_2w = (2.0 * w).sin();
+    let (sin_w, cos_w) = w.sin_cos();
+    let cos_2w = 2.0 * cos_w * cos_w - 1.0;
+    let sin_2w = 2.0 * sin_w * cos_w;
 
     // Numerator: b0 + b1*e^(-jw) + b2*e^(-j2w)
     let num_re = self.b0 + self.b1 * cos_w + self.b2 * cos_2w;
@@ -254,7 +257,7 @@ impl BiquadCascade {
       }
     }
     if self.coefs.len() != old_len {
-      self.state.resize_and_zero(self.coefs.len() * self.channels);
+      self.state.resize(self.coefs.len() * self.channels);
     }
   }
 
@@ -625,5 +628,44 @@ mod tests {
       interleaved.process_interleaved(&mut good, channels);
       assert!(good.iter().all(|s| s.is_finite()));
     }
+  }
+
+  #[test]
+  fn set_bands_preserves_leading_stage_memory_when_stage_count_changes() {
+    let hp = BiquadBand {
+      filter_type: FilterType::LowShelf,
+      frequency: 100.0,
+      gain_db: 6.0,
+      q: 0.707,
+      ..BiquadBand::default()
+    };
+    let game =
+      BiquadBand { filter_type: FilterType::Peaking, frequency: 3000.0, gain_db: 3.0, q: 1.4, ..BiquadBand::default() };
+    let mut cascade = BiquadCascade::with_channels(2);
+    cascade.set_bands(std::slice::from_ref(&hp), 48_000.0);
+
+    // Warm up the bass shelf with a 60 Hz stereo sine so z1/z2 are non-zero.
+    let mut block: Vec<f32> = (0..256)
+      .flat_map(|i| {
+        let s = (2.0 * PI * 60.0 * i as f32 / 48_000.0).sin() * 0.5;
+        [s, -s]
+      })
+      .collect();
+    cascade.process_interleaved(&mut block, 2);
+    let hp_z1_before = cascade.state.z1[0..2].to_vec();
+    let hp_z2_before = cascade.state.z2[0..2].to_vec();
+    assert!(hp_z1_before.iter().any(|&v| v.abs() > 1e-3), "bass shelf must hold state");
+
+    // Append a trailing game stage: leading headphone stage keeps its state, new stage starts at 0.
+    cascade.set_bands(&[hp.clone(), game], 48_000.0);
+    assert_eq!(&cascade.state.z1[0..2], hp_z1_before.as_slice());
+    assert_eq!(&cascade.state.z2[0..2], hp_z2_before.as_slice());
+    assert_eq!(&cascade.state.z1[2..4], &[0.0, 0.0]);
+    assert_eq!(&cascade.state.z2[2..4], &[0.0, 0.0]);
+
+    // Remove the trailing game stage again: headphone stage still keeps its state.
+    cascade.set_bands(&[hp], 48_000.0);
+    assert_eq!(&cascade.state.z1[0..2], hp_z1_before.as_slice());
+    assert_eq!(&cascade.state.z2[0..2], hp_z2_before.as_slice());
   }
 }
