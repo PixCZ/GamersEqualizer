@@ -50,9 +50,13 @@ fn heal_device_ids(win_audio: &WinAudioSystem, profiles_dir: &Path, shm_ptr: Opt
   header.out_settings_version.fetch_add(1, Ordering::AcqRel);
 }
 
-/// Game, chat, media, mic and ChatMix as the window's mixer shows them, for the tray flyout's rows:
-/// with the voice leveler on the mic's row is its target loudness (not the volume), with Automatic ChatMix on its strength.
-fn mixer_flyout_channels(h: &ShmHeader) -> Vec<(crate::flyout::MixChannel, crate::flyout::ChannelLevel)> {
+/// Game, chat, media, mic and (when `show_chatmix`) ChatMix as the window's mixer shows them,
+/// for the tray flyout's rows: with the voice leveler on the mic's row is its target loudness
+/// (not the volume), with Automatic ChatMix on its strength.
+fn mixer_flyout_channels(
+  h: &ShmHeader,
+  show_chatmix: bool,
+) -> Vec<(crate::flyout::MixChannel, crate::flyout::ChannelLevel)> {
   use crate::flyout::{ChannelLevel, MixChannel, balance_slider, loudness_slider};
   let r = Ordering::Relaxed;
   let level =
@@ -65,32 +69,37 @@ fn mixer_flyout_channels(h: &ShmHeader) -> Vec<(crate::flyout::MixChannel, crate
   } else {
     (MixChannel::Mic, level(&h.mic_volume_permille, &h.mic_muted, ui::state::mic_volume_max(Some(h))))
   };
-  let chatmix = if h.duck_enabled.load(r) {
-    (
-      MixChannel::DuckStrength,
-      ChannelLevel { volume: h.duck_strength_permille.load(r) as f32 / 1000.0, muted: false, max: 1.0 },
-    )
-  } else {
-    let balance = h.chatmix_balance_permille.load(r) as f32 / 1000.0;
-    (MixChannel::Balance, ChannelLevel { volume: balance_slider(balance), muted: false, max: 1.0 })
-  };
-  vec![
+  let mut rows = vec![
     (MixChannel::Game, level(&h.game_volume_permille, &h.game_muted, 1.0)),
     (MixChannel::Chat, level(&h.chat_volume_permille, &h.chat_muted, 1.0)),
     (MixChannel::Media, level(&h.media_volume_permille, &h.media_muted, 1.0)),
     mic,
-    chatmix,
-  ]
+  ];
+  if show_chatmix {
+    let chatmix = if h.duck_enabled.load(r) {
+      (
+        MixChannel::DuckStrength,
+        ChannelLevel { volume: h.duck_strength_permille.load(r) as f32 / 1000.0, muted: false, max: 1.0 },
+      )
+    } else {
+      let balance = h.chatmix_balance_permille.load(r) as f32 / 1000.0;
+      (MixChannel::Balance, ChannelLevel { volume: balance_slider(balance), muted: false, max: 1.0 })
+    };
+    rows.push(chatmix);
+  }
+  rows
 }
 
-/// Mixer channels plus the active game EQ preset strength row (when output EQ is on and a game
-/// profile is active or selected as fallback).
+/// Mixer channels plus the "Game features" rows: ChatMix while a game is active or playing on the
+/// Game channel, and Game EQ preset strength when output EQ is on and a game profile is active.
 fn flyout_channels(
   h: &ShmHeader,
   output_eq: &output_eq::OutputEq,
+  game_playing: bool,
 ) -> Vec<(crate::flyout::MixChannel, crate::flyout::ChannelLevel)> {
   use crate::flyout::{ChannelLevel, MixChannel};
-  let mut rows = mixer_flyout_channels(h);
+  let show_chatmix = output_eq.active_game.is_some() || game_playing;
+  let mut rows = mixer_flyout_channels(h, show_chatmix);
   if output_eq.settings.enabled && output_eq.game_profile().is_some() {
     rows.push((
       MixChannel::GameEq,
@@ -131,7 +140,7 @@ fn set_channel(
   mix.balance = h.chatmix_balance_permille.load(r) as f32 / 1000.0;
   debug!("[Flyout] {channel:?} at {:.0} %, muted {muted}", volume * 100.0);
   // A row read before the leveler or Automatic ChatMix was switched means another control now.
-  if !mixer_flyout_channels(h).iter().any(|(c, _)| *c == channel) {
+  if !mixer_flyout_channels(h, true).iter().any(|(c, _)| *c == channel) {
     debug!("[Flyout] {channel:?} is no longer shown, change dropped");
     return;
   }
@@ -307,10 +316,11 @@ pub(super) fn run_background_daemon() {
   loop {
     // SAFETY: the mapping stays mapped until the service exits (unmapped after this loop); atomics only.
     let tray_header = shm_ptr.map(|ptr| unsafe { &ptr.as_ref().header });
+    let game_playing = win_audio::stream_router::game_session_playing();
     let game_eq_profile = output_eq.settings.enabled.then(|| output_eq.game_profile_name()).flatten();
     crate::flyout::set_mixer(
       win_audio.chatmix.master_device_id.as_deref(),
-      tray_header.map(|h| flyout_channels(h, &output_eq)),
+      tray_header.map(|h| flyout_channels(h, &output_eq, game_playing)),
       game_eq_profile,
     );
     match timed!(sections, "tray_poll", tray_host.poll(tray_header)) {
@@ -648,25 +658,28 @@ mod tests {
     use crate::flyout::MixChannel;
     let h = ShmHeader::default();
     let r = Ordering::Relaxed;
-    let kinds = |h: &ShmHeader| mixer_flyout_channels(h).iter().skip(3).map(|(c, _)| *c).collect::<Vec<_>>();
+    let kinds = |h: &ShmHeader, chatmix: bool| {
+      mixer_flyout_channels(h, chatmix).iter().skip(3).map(|(c, _)| *c).collect::<Vec<_>>()
+    };
     h.mic_leveler_enabled.store(false, r);
     h.duck_enabled.store(false, r);
-    assert_eq!(kinds(&h), [MixChannel::Mic, MixChannel::Balance]);
+    assert_eq!(kinds(&h, false), [MixChannel::Mic], "no game running: ChatMix stays hidden");
+    assert_eq!(kinds(&h, true), [MixChannel::Mic, MixChannel::Balance]);
     // The balance -0.4 (game louder) is the slider's 0.3, which the service turns back into -0.4.
     h.chatmix_balance_permille.store(-400, r);
-    let (_, balance) = *mixer_flyout_channels(&h).last().unwrap();
+    let (_, balance) = *mixer_flyout_channels(&h, true).last().unwrap();
     assert!((balance.volume - 0.3).abs() < 1e-6 && (balance.volume * 2.0 - 1.0 + 0.4).abs() < 1e-6);
     h.mic_leveler_enabled.store(true, r);
     h.duck_enabled.store(true, r);
     h.duck_strength_permille.store(700, r);
-    assert_eq!(kinds(&h), [MixChannel::MicLoudness, MixChannel::DuckStrength]);
-    assert_eq!(mixer_flyout_channels(&h).last().unwrap().1.volume, 0.7);
+    assert_eq!(kinds(&h, true), [MixChannel::MicLoudness, MixChannel::DuckStrength]);
+    assert_eq!(mixer_flyout_channels(&h, true).last().unwrap().1.volume, 0.7);
     // The default target (-24 dBFS) is the middle of -36..-12.
-    let (_, loudness) = mixer_flyout_channels(&h)[3];
+    let (_, loudness) = mixer_flyout_channels(&h, true)[3];
     assert!((loudness.volume - 0.5).abs() < 1e-6);
     // Muted mic: the loudness row shows it, so its icon can unmute.
     assert!(!loudness.muted);
     h.mic_muted.store(true, r);
-    assert!(mixer_flyout_channels(&h)[3].1.muted);
+    assert!(mixer_flyout_channels(&h, true)[3].1.muted);
   }
 }
