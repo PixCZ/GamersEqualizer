@@ -16,7 +16,7 @@ const GAME_COLOR: Color32 = Color32::from_rgb(82, 183, 136);
 const CHAT_COLOR: Color32 = Color32::from_rgb(72, 202, 228);
 const MEDIA_COLOR: Color32 = Color32::from_rgb(247, 37, 133);
 const HP_COLOR: Color32 = Color32::from_rgb(100, 150, 220);
-const LAYER_COLOR: Color32 = Color32::from_rgb(255, 180, 50);
+pub(crate) const LAYER_COLOR: Color32 = Color32::from_rgb(255, 180, 50);
 const COMBINED_COLOR: Color32 = Color32::from_rgb(50, 230, 120);
 /// Picker value meaning "decide automatically" in the per-app binding combo.
 const AUTO: &str = tk("Automatic");
@@ -96,6 +96,8 @@ fn render_game_tab(ui: &mut Ui, state: &mut AppState) {
       ui.add_space(4.0);
       volume_row(ui, state, OutputLayer::Game, None);
       ui.add_space(4.0);
+      game_intensity_row(ui, state);
+      ui.add_space(4.0);
     }
     let r = &state.output_eq.result;
     let (hp_curve, combined) = (r.layer_a_curve.gains_db.clone(), r.combined_curve.gains_db.clone());
@@ -123,6 +125,11 @@ fn render_game_tab(ui: &mut Ui, state: &mut AppState) {
         (tr("combined, what you hear"), COMBINED_COLOR),
       ],
     );
+    let intensity = state.output_eq.game_intensity();
+    if state.output_eq.game_profile().is_some() && (intensity - 1.0).abs() >= 0.005 {
+      let pct = (intensity * 100.0).round() as i32;
+      ui.label(theme::caption(trf("Game profile at {} % — dots show the unscaled preset.", &[&pct])));
+    }
     if state.output_eq.preamp_db != 0.0 {
       ui.label(theme::caption(trf(
         "Volume change {} dB (prevents distortion)",
@@ -139,6 +146,39 @@ fn render_game_tab(ui: &mut Ui, state: &mut AppState) {
     egui::CollapsingHeader::new(theme::strong(tr("Recent apps: assign a profile manually"), 14.0))
       .show(ui, |ui| recent_apps(ui, state));
   });
+}
+
+/// Per-game-profile preset strength slider (0..150 %) + quick presets.
+/// While dragging, applies in memory only; saves to disk on mouse release or quick button click.
+fn game_intensity_row(ui: &mut Ui, state: &mut AppState) {
+  let Some(profile_name) = state.output_eq.game_profile_name().map(str::to_string) else {
+    return;
+  };
+  let mut pct = (state.output_eq.settings.game_intensity(&profile_name) * 100.0).round();
+  let mut commit = false;
+  ui.horizontal_wrapped(|ui| {
+    ui.label(tr("Preset strength"));
+    let resp = theme::slider(ui, egui::Slider::new(&mut pct, 0.0..=150.0).suffix(" %").max_decimals(0)).on_hover_text(
+      tr("Scales this game profile's boosts and cuts without changing the saved preset file, remembered per game. 0 % = flat, 100 % = original preset, up to 150 % = stronger."),
+    );
+    if resp.changed() {
+      state.output_eq.settings.set_game_intensity(&profile_name, pct / 100.0);
+      state.apply_output_eq();
+    }
+    if resp.drag_stopped() || (resp.changed() && !resp.dragged()) {
+      commit = true;
+    }
+    ui.add_space(6.0);
+    for (label, value) in [(tr("Gentle (60 %)"), 0.60), (tr("Original (100 %)"), 1.00), (tr("Strong (130 %)"), 1.30)] {
+      if ui.button(label).clicked() {
+        state.output_eq.settings.set_game_intensity(&profile_name, value);
+        commit = true;
+      }
+    }
+  });
+  if commit {
+    state.output_eq_do(|eq, shm| eq.save_settings(shm));
+  }
 }
 
 /// Colored line samples with their meaning, under a graph.

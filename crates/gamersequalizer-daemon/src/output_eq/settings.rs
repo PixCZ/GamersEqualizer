@@ -7,6 +7,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 pub const SETTINGS_FILE: &str = "output_eq.json";
+pub const GAME_INTENSITY_MIN: f32 = 0.0;
+pub const GAME_INTENSITY_MAX: f32 = 1.5;
+pub const GAME_INTENSITY_DEFAULT: f32 = 1.0;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -48,6 +51,9 @@ pub struct OutputEqSettings {
   /// The SteelSeries Sonar profiles were imported (offered on the first-start setup card, or the
   /// button on the Game tab). The offer is not shown again once they are in.
   pub imported_sonar: bool,
+  /// Per-game-profile EQ strength multiplier (`0.0..=1.5`; `1.0` is omitted to keep JSON clean).
+  #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+  pub game_intensity_by_profile: BTreeMap<String, f32>,
   /// Fields from a newer version of the app, kept so a save here does not drop them.
   #[serde(flatten)]
   pub extra: serde_json::Map<String, serde_json::Value>,
@@ -74,12 +80,36 @@ impl Default for OutputEqSettings {
       media_profile: None,
       builtin_game_presets: 0,
       imported_sonar: false,
+      game_intensity_by_profile: BTreeMap::new(),
       extra: serde_json::Map::new(),
     }
   }
 }
 
 impl OutputEqSettings {
+  /// Strength multiplier for `profile_name` (`0.0..=1.5`, default `1.0`).
+  pub fn game_intensity(&self, profile_name: &str) -> f32 {
+    self
+      .game_intensity_by_profile
+      .get(profile_name)
+      .copied()
+      .filter(|v| v.is_finite())
+      .map_or(GAME_INTENSITY_DEFAULT, |v| v.clamp(GAME_INTENSITY_MIN, GAME_INTENSITY_MAX))
+  }
+
+  /// Stores the strength multiplier for `profile_name` rounded to hundredths; `1.0` removes it.
+  pub fn set_game_intensity(&mut self, profile_name: &str, value: f32) {
+    if !value.is_finite() {
+      return;
+    }
+    let v = value.clamp(GAME_INTENSITY_MIN, GAME_INTENSITY_MAX);
+    if (v - GAME_INTENSITY_DEFAULT).abs() < 0.005 {
+      self.game_intensity_by_profile.remove(profile_name);
+    } else {
+      let rounded = (v * 100.0).round() / 100.0;
+      self.game_intensity_by_profile.insert(profile_name.to_string(), rounded);
+    }
+  }
   pub fn load_or_default(path: &Path) -> Self {
     let Ok(text) = std::fs::read_to_string(path) else {
       return Self::default();
@@ -170,5 +200,21 @@ mod tests {
     let loaded = OutputEqSettings::load_or_default(&path);
     assert!(!loaded.enabled && loaded.auto_detect);
     let _ = std::fs::remove_dir_all(&dir);
+  }
+
+  #[test]
+  fn game_intensity_defaults_clamps_rounds_and_omits_one() {
+    let mut s = OutputEqSettings::default();
+    assert_eq!(s.game_intensity("CS2"), 1.0);
+    s.set_game_intensity("CS2", 0.654);
+    assert_eq!(s.game_intensity("CS2"), 0.65);
+    assert_eq!(s.game_intensity_by_profile.get("CS2"), Some(&0.65));
+    s.set_game_intensity("CS2", 2.5);
+    assert_eq!(s.game_intensity("CS2"), 1.5);
+    s.set_game_intensity("CS2", -0.5);
+    assert_eq!(s.game_intensity("CS2"), 0.0);
+    s.set_game_intensity("CS2", 1.002);
+    assert_eq!(s.game_intensity("CS2"), 1.0);
+    assert!(!s.game_intensity_by_profile.contains_key("CS2"), "1.0 is omitted from the map");
   }
 }

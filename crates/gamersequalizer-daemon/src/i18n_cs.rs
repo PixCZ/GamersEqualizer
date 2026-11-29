@@ -1417,4 +1417,14 @@ pub static CS: &[(&str, &str)] = &[
   ),
   ("Delay about {} ms (software only, without hardware)", "Zpoždění asi {} ms (jen software, bez hardwaru)"),
   ("C:\\Users\\...\\Downloads\\AutoEq-master", "C:\\Users\\...\\Downloads\\AutoEq-master"),
+  ("Preset strength", "Síla presetu"),
+  (
+    "Scales this game profile's boosts and cuts without changing the saved preset file, remembered per game. 0 % = flat, 100 % = original preset, up to 150 % = stronger.",
+    "Škáluje zesílení a útlumy tohoto herního profilu bez úpravy uloženého souboru, pamatuje se pro každou hru zvlášť. 0 % = rovně, 100 % = původní preset, až 150 % = silnější.",
+  ),
+  ("Gentle (60 %)", "Jemný (60 %)"),
+  ("Original (100 %)", "Originál (100 %)"),
+  ("Strong (130 %)", "Silný (130 %)"),
+  ("Game profile at {} % — dots show the unscaled preset.", "Herní profil na {} % — body ukazují neškálovaný preset."),
+  ("Game EQ: {}", "Herní EQ: {}"),
 ];

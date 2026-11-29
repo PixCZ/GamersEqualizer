@@ -20,7 +20,45 @@ fn average_gain(result: &CombinedEngineResult) -> f32 {
   if n == 0 { 0.0 } else { sum / n as f32 }
 }
 
+/// Scales a game profile's gain bands by `intensity` (`0.0..=1.5`).
+/// At `0.0` returns an empty list so even HighPass / LowPass / Notch filters in Sonar presets
+/// are bypassed and `0 %` is a true flat response.
+pub fn scale_bands(bands: &[BiquadBand], intensity: f32) -> Vec<BiquadBand> {
+  let k = if intensity.is_finite() {
+    intensity.clamp(settings::GAME_INTENSITY_MIN, settings::GAME_INTENSITY_MAX)
+  } else {
+    settings::GAME_INTENSITY_DEFAULT
+  };
+  if k <= 0.0 {
+    return Vec::new();
+  }
+  bands
+    .iter()
+    .map(|b| {
+      let mut out = b.clone();
+      if out.filter_type.uses_gain() {
+        out.gain_db *= k;
+        out.clamp_parameters();
+      }
+      out
+    })
+    .collect()
+}
+
 impl OutputEq {
+  /// Strength multiplier (`0.0..=1.5`) of the active game profile (`1.0` when none).
+  pub fn game_intensity(&self) -> f32 {
+    self.game_profile_name().map_or(settings::GAME_INTENSITY_DEFAULT, |name| self.settings.game_intensity(name))
+  }
+
+  /// Active game profile's bands scaled by its per-profile strength multiplier.
+  pub fn scaled_game_bands(&self) -> Vec<BiquadBand> {
+    let Some(profile) = self.game_profile() else {
+      return Vec::new();
+    };
+    scale_bands(&profile.bands, self.settings.game_intensity(&profile.name))
+  }
+
   /// Headphone + channel profile curves, volume change and peak after it, i.e. what a
   /// paired chat/media app sounds like. Cached per channel until the next `recompute`.
   pub fn bus_result(&mut self, bus: StreamBus) -> (&CombinedEngineResult, f32, f32) {
@@ -31,7 +69,9 @@ impl OutputEq {
     };
     if missing {
       let (hp, own) = self.bus_layers(bus);
-      let computed = self.volume_change(hp, own);
+      let own_bands = own.map_or(&[][..], |p| p.bands.as_slice());
+      let own_gain = own.map_or(0.0, |p| p.gain_db);
+      let computed = self.volume_change(hp, own_bands, own_gain);
       if bus == StreamBus::Chat {
         self.chat_result = Some(computed);
       } else {
@@ -52,11 +92,13 @@ impl OutputEq {
       return;
     };
     let s = &self.settings;
-    let enabled_stages = |p: Option<&ParametricProfile>| -> Vec<BiquadBand> {
-      expand_slopes(&p.map(|p| p.bands.clone()).unwrap_or_default()).into_iter().filter(|b| b.enabled).collect()
-    };
-    let hp = enabled_stages(self.headphone_profile().filter(|_| s.enabled && s.headphone_enabled));
-    let game = enabled_stages(self.game_profile().filter(|_| s.enabled && s.game_enabled));
+    let enabled_stages =
+      |bands: &[BiquadBand]| -> Vec<BiquadBand> { expand_slopes(bands).into_iter().filter(|b| b.enabled).collect() };
+    let hp = self
+      .headphone_profile()
+      .filter(|_| s.enabled && s.headphone_enabled)
+      .map_or_else(Vec::new, |p| enabled_stages(&p.bands));
+    let game = if s.enabled && s.game_enabled { enabled_stages(&self.scaled_game_bands()) } else { Vec::new() };
     // Stages as the output APO runs them: headphone first, then game, up to the slot count.
     let mut bands: Vec<BiquadBand> = hp.iter().chain(&game).cloned().collect();
     if bands.len() > MAX_OUT_EQ_BANDS {
@@ -88,24 +130,26 @@ impl OutputEq {
     let s = &self.settings;
     let hp = if s.enabled && s.headphone_enabled { self.headphone_profile() } else { None };
     let game = if s.enabled && s.game_enabled { self.game_profile() } else { None };
-    let (result, preamp, peak) = self.volume_change(hp, game);
+    let game_bands = if game.is_some() { self.scaled_game_bands() } else { Vec::new() };
+    let game_gain = game.map_or(0.0, |p| p.gain_db);
+    let (result, preamp, peak) = self.volume_change(hp, &game_bands, game_gain);
     (self.result, self.preamp_db, self.peak_after_db) = (result, preamp, peak);
     self.chat_result = None;
     self.media_result = None;
   }
 
-  /// Curves of `hp` + `layer`, their volume change (automatic preamp, safe or
+  /// Curves of `hp` + `layer_bands`, their volume change (automatic preamp, safe or
   /// loudness-matched, plus both profiles' own gains) and the peak after it.
   pub(super) fn volume_change(
     &self,
     hp: Option<&ParametricProfile>,
-    layer: Option<&ParametricProfile>,
+    layer_bands: &[BiquadBand],
+    layer_gain_db: f32,
   ) -> (CombinedEngineResult, f32, f32) {
-    let bands = |p: Option<&ParametricProfile>| p.map(|p| p.bands.clone()).unwrap_or_default();
-    let (hp_bands, layer_bands) = (bands(hp), bands(layer));
-    let user_gain = hp.map_or(0.0, |p| p.gain_db) + layer.map_or(0.0, |p| p.gain_db);
-    let has_eq = hp_bands.iter().chain(&layer_bands).any(|b| b.enabled);
-    let result = compute_combined_engine(&hp_bands, &layer_bands, 48_000.0);
+    let hp_bands = hp.map_or(&[][..], |p| p.bands.as_slice());
+    let user_gain = hp.map_or(0.0, |p| p.gain_db) + layer_gain_db;
+    let has_eq = hp_bands.iter().chain(layer_bands).any(|b| b.enabled);
+    let result = compute_combined_engine(hp_bands, layer_bands, 48_000.0);
     let max_boost = result.max_boost_db;
     let auto = match (has_eq, self.settings.loudness_match) {
       (false, _) => 0.0,

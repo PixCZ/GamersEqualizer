@@ -792,6 +792,13 @@ fn draw_shapes(c: &mut Canvas, layout: &Layout, rows: &[Row], ui: Interaction, p
     let from = if row.target == Target::Channel(MixChannel::Balance) { (x0 + x1) / 2.0 } else { x0 };
     c.round_rect(x0, cy - th / 2.0, x1 - x0, th, th / 2.0, track_bg);
     c.round_rect(from.min(xv), cy - th / 2.0, (xv - from).abs(), th, th / 2.0, fill);
+    // Subtle 100 % tick mark on Game EQ strength so the original preset is easy to hit by mouse.
+    if row.target == Target::Channel(MixChannel::GameEq) && row.max > 1.0 {
+      let x100 = x0 + (x1 - x0) * (1.0 / row.max);
+      let tick_w = px(1.5).max(1.0);
+      let tick_h = px(10.0);
+      c.round_rect(x100 - tick_w / 2.0, cy - tick_h / 2.0, tick_w, tick_h, tick_w / 2.0, p.text_secondary);
+    }
     let r = px(THUMB_R as f32);
     if !p.dark {
       c.circle(xv, cy, r + px(1.0), p.card_stroke);

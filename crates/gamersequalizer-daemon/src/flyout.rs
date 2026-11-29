@@ -121,6 +121,8 @@ pub enum MixChannel {
   Balance,
   /// Automatic ChatMix's strength, while it is on. No mute.
   DuckStrength,
+  /// Active game EQ profile's strength (0..150 %); icon toggles Game EQ on/off.
+  GameEq,
 }
 
 /// A channel's level as the service has it; `volume` up to `max` (the mic's boost: above 1).
@@ -286,7 +288,7 @@ thread_local! {
   static FLYOUT: RefCell<Option<Flyout>> = const { RefCell::new(None) };
   static CHANGES: RefCell<Vec<Change>> = const { RefCell::new(Vec::new()) };
   /// The mixer as the service loop last handed it (`set_mixer`).
-  static MIXER: RefCell<Mixer> = const { RefCell::new(Mixer { master: None, channels: None }) };
+  static MIXER: RefCell<Mixer> = const { RefCell::new(Mixer { master: None, channels: None, game_eq_profile: None }) };
   /// The tray's setup problems (`set_issues`) and the fix its button picked (`take_fix`).
   static ISSUES: RefCell<Vec<Issue>> = const { RefCell::new(Vec::new()) };
   static FIX: RefCell<Option<Fix>> = const { RefCell::new(None) };
@@ -296,6 +298,7 @@ thread_local! {
 struct Mixer {
   master: Option<String>,
   channels: Option<Vec<(MixChannel, ChannelLevel)>>,
+  game_eq_profile: Option<String>,
 }
 
 /// The left click on the tray icon: opens the flyout, or closes it when it is open.
@@ -328,12 +331,20 @@ pub fn is_open() -> bool {
 }
 
 /// From each service-loop pass: the output the window's Master slider sets (None: the Windows
-/// default) and the channel rows in their order (None: no channel rows, no shared memory).
-pub fn set_mixer(master: Option<&str>, channels: Option<Vec<(MixChannel, ChannelLevel)>>) {
+/// default), the channel rows in their order (None: no channel rows, no shared memory), and the
+/// active game EQ profile name for the `GameEq` row tooltip.
+pub fn set_mixer(
+  master: Option<&str>,
+  channels: Option<Vec<(MixChannel, ChannelLevel)>>,
+  game_eq_profile: Option<&str>,
+) {
   MIXER.with(|m| {
     if let Ok(mut m) = m.try_borrow_mut() {
       if m.master.as_deref() != master {
         m.master = master.map(str::to_string);
+      }
+      if m.game_eq_profile.as_deref() != game_eq_profile {
+        m.game_eq_profile = game_eq_profile.map(str::to_string);
       }
       m.channels = channels;
     }
@@ -577,13 +588,16 @@ fn create() -> Result<HWND, String> {
 /// name).
 fn load_rows() -> Vec<Row> {
   let mut rows = Vec::new();
-  let (master, channels) =
-    MIXER.with(|m| m.try_borrow().map(|m| (m.master.clone(), m.channels.clone())).unwrap_or((None, None)));
+  let (master, channels, game_eq_profile) = MIXER.with(|m| {
+    m.try_borrow()
+      .map(|m| (m.master.clone(), m.channels.clone(), m.game_eq_profile.clone()))
+      .unwrap_or((None, None, None))
+  });
   if let Some((id, name)) = master_output(master.as_deref()) {
     let (volume, muted) = get_endpoint_volume(&id).unwrap_or((1.0, false));
     rows.push(Row { target: Target::Device(id), name, volume, muted, max: 1.0, pid: 0, icon: None });
   }
-  rows.extend(channel_rows(channels));
+  rows.extend(channel_rows(channels, game_eq_profile.as_deref()));
   let sessions =
     ChatMixController::list_active_sessions().into_iter().map(|s| (s.exe_name, s.pid, s.volume, s.is_muted));
   rows.extend(app_rows(sessions));
@@ -613,14 +627,17 @@ fn app_rows(sessions: impl Iterator<Item = (String, u32, f32, bool)>) -> Vec<Row
 }
 
 /// The service's channel rows, the slider's end at each one's max.
-fn channel_rows(levels: Option<Vec<(MixChannel, ChannelLevel)>>) -> Vec<Row> {
+fn channel_rows(levels: Option<Vec<(MixChannel, ChannelLevel)>>, game_eq_profile: Option<&str>) -> Vec<Row> {
   levels
     .into_iter()
     .flatten()
     .map(|(channel, l)| {
       let max = if l.max.is_finite() && l.max > 0.0 { l.max } else { 1.0 };
       let volume = if l.volume.is_finite() { (l.volume / max).clamp(0.0, 1.0) } else { 1.0 };
-      let name = channel.name().to_string();
+      let name = match (channel, game_eq_profile) {
+        (MixChannel::GameEq, Some(profile)) => crate::i18n::trf("Game EQ: {}", &[&tr(profile)]),
+        _ => channel.name().to_string(),
+      };
       Row { target: Target::Channel(channel), name, volume, muted: l.muted, max, pid: 0, icon: None }
     })
     .collect()
@@ -663,6 +680,7 @@ impl MixChannel {
       Self::MicLoudness => tr("Mic loudness (voice leveler)"),
       Self::Balance => tr("ChatMix: game / chat balance"),
       Self::DuckStrength => tr("Automatic ChatMix strength"),
+      Self::GameEq => tr("Game EQ"),
     }
   }
 
@@ -673,6 +691,7 @@ impl MixChannel {
 
   /// The window mixer's icon and color for it.
   pub(crate) fn look(self) -> (crate::ui::theme::Icon, egui::Color32) {
+    use crate::ui::tab_eq::LAYER_COLOR;
     use crate::ui::tab_mixer::{CHAT_COLOR, GAME_COLOR, MEDIA_COLOR, MIC_COLOR};
     use crate::ui::theme::icons;
     match self {
@@ -682,6 +701,7 @@ impl MixChannel {
       Self::Mic | Self::MicLoudness => (icons::MIC, MIC_COLOR),
       // Its slider fills from the middle in the color of the side it favors (`paint::draw_shapes`).
       Self::Balance | Self::DuckStrength => (icons::CHATMIX, CHAT_COLOR),
+      Self::GameEq => (icons::EQUALIZER, LAYER_COLOR),
     }
   }
 }
@@ -1585,7 +1605,7 @@ mod tests {
       [exe(&brave), exe(r"C:\Program Files\Google\Chrome\Application\chrome.exe"), exe(r"C:\Windows\explorer.exe")];
     let names = ["brave.exe", "chrome.exe", "explorer.exe"];
     let mut rows = vec![device_row("b", "Headphones (Arctis Nova)")];
-    rows.extend(channel_rows(Some(channels())));
+    rows.extend(channel_rows(Some(channels()), None));
     for (i, n) in names.iter().enumerate() {
       rows.push(app_row(n, icons.get(i).and_then(|i| i.as_ref()).map(|i| i.0), i == 2));
     }
@@ -1799,7 +1819,7 @@ mod tests {
 
   #[test]
   fn channel_rows_show_the_mixer_and_send_its_whole_state() {
-    let rows = channel_rows(Some(channels()));
+    let rows = channel_rows(Some(channels()), None);
     let got: Vec<_> = rows.iter().map(|r| (r.target.clone(), r.volume, r.muted, r.max)).collect();
     let ch = |c| Target::Channel(c);
     assert_eq!(
@@ -1814,11 +1834,30 @@ mod tests {
     );
     // The balance has nothing to mute.
     assert!(rows.get(3).unwrap().mutes() && !rows.get(4).unwrap().mutes());
-    assert!(channel_rows(None).is_empty(), "no shared memory: no channel rows");
+    assert!(channel_rows(None, None).is_empty(), "no shared memory: no channel rows");
     // The slider's half of the mic's 300 % is 150 %; mute and volume travel together.
     let mic = rows.get(3).unwrap();
     let want = Change::Channel { channel: MixChannel::Mic, volume: 1.5, muted: false, save: true };
     assert_eq!(channel_change(MixChannel::Mic, mic, true), want);
+    // GameEq spans 0..1.5, mutes (A/B toggle), and carries the active profile name in its tooltip.
+    let eq_rows = channel_rows(
+      Some(vec![(MixChannel::GameEq, ChannelLevel { volume: 1.0, muted: false, max: 1.5 })]),
+      Some("The Division 2"),
+    );
+    let eq_row = eq_rows.first().unwrap();
+    assert!(eq_row.mutes());
+    assert_eq!(eq_row.name, "Game EQ: The Division 2");
+    assert!((eq_row.volume - 1.0 / 1.5).abs() < 1e-6);
+    assert_eq!(
+      channel_change(MixChannel::GameEq, eq_row, true),
+      Change::Channel { channel: MixChannel::GameEq, volume: 1.0, muted: false, save: true }
+    );
+    let mut eq_max = eq_row.clone();
+    eq_max.volume = 1.0;
+    assert_eq!(
+      channel_change(MixChannel::GameEq, &eq_max, false),
+      Change::Channel { channel: MixChannel::GameEq, volume: 1.5, muted: false, save: false }
+    );
     // A drag of one channel queues its last state; another channel stays its own change.
     let change = |channel, volume, muted, save| Change::Channel { channel, volume, muted, save };
     let mut queue = Vec::new();
