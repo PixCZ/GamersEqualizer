@@ -1431,5 +1431,5 @@ pub static CS: &[(&str, &str)] = &[
   ("Strong (130 %)", "Silný (130 %)"),
   ("Game profile at {} % — dots show the unscaled preset.", "Herní profil na {} % — body ukazují neškálovaný preset."),
   ("Game EQ: {}", "Herní EQ: {}"),
-  ("Gaming", "Hraní"),
+  ("Game features", "Herní funkce"),
 ];

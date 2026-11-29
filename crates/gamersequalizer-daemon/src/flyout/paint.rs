@@ -899,7 +899,7 @@ unsafe fn draw_text(dc: HDC, layout: &Layout, rows: &[Row], p: &Palette, texts: 
       r.left += layout.px(4);
       let label = match caption {
         Caption::Channels => tr("Channels"),
-        Caption::MixAndEq => tr("Gaming"),
+        Caption::MixAndEq => tr("Game features"),
         Caption::Apps => tr("Apps"),
       };
       text(dc, label, r, fonts.caption, p.text_secondary, DT_LEFT);
