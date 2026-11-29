@@ -4449,3 +4449,51 @@ Every other DPDFNet test passes unchanged; its thresholds and the SIGMOS / near-
 earlier milestones were measured on the faulty port and are stale. Tests that ran only with DFN3
 now run with DPDFNet too: switching back to the model, the quiet voice with pre-gain (which applies
 to DFN3 only), hammered clicks (no click rescue for DPDFNet) and the gamer chain.
+
+## Milestone 75: Game preset strength, SquigLink, cheaper output EQ; what was dropped (2026-11-29)
+
+Branch `feat/game-dynamics-plan`, spec `docs/game-dynamics-and-eq-plan.md`. No shared-memory layout
+change; release 0.4.4.
+
+**Dropped before any code** (the plan's first draft):
+- An adaptive "footstep" EQ that lifts a band when steps are heard: a game-specific sound detector,
+  against the anti-cheat rule in `AGENTS.md`, and it breathes with the noise floor.
+- Stereo width / bass mono (Mid/Side) in the game stream: with Dolby Atmos / DTS:X the stream effect
+  sees 7.1 or nothing (object audio bypasses it), and games with their own HRTF (CS2, Valorant) lose
+  front/back cues when Mid/Side moves the phase.
+- A game loudness leveler: games with native spatial audio bypass the stream effect
+  (`win_audio/ducking/unheard.rs`), and on the output effect it would pump Discord too.
+- Importing the whole AutoEq repository (`autoeq_dir`, the index over `results/`, the `AutoEq*.zip`
+  hint): the ZIP is over 500 MB for one headphone file. The wizard now waits for one downloaded file;
+  a stored `autoeq_dir` survives in the settings' `extra`.
+
+**SquigLink** (`output_eq/autoeq.rs`, `autoeq_wizard.rs`). Its export is `filters.txt` in Equalizer APO
+syntax without `Preamp:` and without `Q` on shelves (0.707 assumed). The Downloads scan peeks at the
+first 2 KB of at most 16 recent `.txt` files up to 64 KB and takes them when a line parses as a filter
+(GraphicEQ files are refused). The wizard has an **Open squig.link** button next to autoeq.app.
+
+**Game preset strength** (`output_eq/settings.rs` `game_intensity_by_profile`, `publish.rs`
+`scale_bands`). Per game profile, 0..150 %, scales the gain of peak / shelf bands (clamped to ±24 dB);
+0 % drops every band, cuts included, so it is truly flat. 100 % is not stored. The scaled bands feed
+the output EQ, the auto preamp and the inverse in the chat / media stream EQ, so a chat stays as it
+was. The saved profile file is never touched; the graph dots show the unscaled preset. Window: a
+slider with 60 / 100 / 130 % buttons, greyed out with a caption when no game profile is active (it was
+hidden, and nobody found it). Tray flyout: a "Game features" group (ChatMix, Game EQ strength) with a
+100 % tick; the row's icon toggles Game EQ. ChatMix shows there only while a game is detected or the
+Game channel plays. Dragging applies in memory; the file is written on release.
+
+**Cheaper output EQ** (`common`: `biquad.rs`, `limiter.rs`, `profile.rs`; daemon: `auto_preamp.rs`):
+- 0 dB peak / shelf bands (`is_effective`, |gain| < 1e-4 dB) are no longer published or inverted:
+  Sonar presets keep all 10 sections on, many at 0 dB, and each cost a biquad per sample in the output
+  effect plus one per paired stream.
+- `BiquadCascade::set_bands` keeps the filter state when the stage count changes (it zeroed all of
+  it). The headphone stages come first, so a game profile coming or going no longer restarts the
+  headphone correction. Limit: a stage removed in the middle (a band dragged through 0 dB) hands its
+  state to the next stage, a small transient instead of the old full reset.
+- `PeakLimiter::process` returns early when the gain is back at 1 and every sample is finite and below
+  the knee: bit-exact with the old path (test), NaN still goes through the full path and is zeroed.
+- The graph's 512 log frequencies are computed once (`OnceLock`), and `response_db_at` gets `sin 2w`
+  / `cos 2w` from identities instead of two more transcendental calls.
+
+Not measured: the CPU saving of these four (no `cpu-stats` run before / after), and the click on a
+profile switch was checked by a unit test on the filter state, not by ear.
