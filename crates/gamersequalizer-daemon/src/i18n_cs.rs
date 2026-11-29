@@ -627,10 +627,15 @@ pub static CS: &[(&str, &str)] = &[
   ("D)  Paste the text instead", "D)  Místo toho vložit text"),
   ("Step 1 of 3: download the file in your browser", "Krok 1 ze 3: stáhněte soubor v prohlížeči"),
   (
-    "Click the button below. autoeq.app opens in your normal browser.",
-    "Klikněte na tlačítko níže. V prohlížeči se otevře autoeq.app.",
+    "Click a button below to open autoeq.app or squig.link in your browser.",
+    "Klikněte na tlačítko níže a otevřete autoeq.app nebo squig.link v prohlížeči.",
   ),
   ("Open autoeq.app", "Otevřít autoeq.app"),
+  ("Open squig.link", "Otevřít squig.link"),
+  (
+    "SquigLink: Select headphones → Equalizer → AutoEQ → Export",
+    "SquigLink: Vyberte sluchátka → Equalizer → AutoEQ → Export",
+  ),
   (
     "Type your headphone model into the search box and pick it from the list.",
     "Do vyhledávání napište model sluchátek a vyberte ho ze seznamu.",
@@ -727,8 +732,8 @@ pub static CS: &[(&str, &str)] = &[
     "Vyžádá si práva správce. Zvuk Windows se na pár sekund restartuje; žádné virtuální zařízení se nevytváří.",
   ),
   (
-    "Waiting for a \"... ParametricEQ.txt\" in {} (checked every 2 s)...",
-    "Čekám na „... ParametricEQ.txt“ v {} (kontrola každé 2 s)...",
+    "Waiting for \"... ParametricEQ.txt\" or SquigLink \"filters.txt\" in {} (checked every 2 s)...",
+    "Čekám na „... ParametricEQ.txt“ nebo SquigLink „filters.txt“ v {} (kontrola každé 2 s)...",
   ),
   (
     "\"{}\" is a different variant. On autoeq.app choose a Parametric EQ app and download again.",

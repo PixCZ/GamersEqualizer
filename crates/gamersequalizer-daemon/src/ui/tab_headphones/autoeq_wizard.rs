@@ -4,6 +4,7 @@ use super::*;
 
 const AUTOEQ_REPO_URL: &str = "https://github.com/jaakkopasanen/AutoEq";
 const AUTOEQ_WEB_URL: &str = "https://autoeq.app";
+const SQUIGLINK_WEB_URL: &str = "https://squig.link";
 
 /// The wizard looks for the downloaded file this often (one directory listing).
 const DOWNLOADS_RECHECK: Duration = Duration::from_secs(2);
@@ -101,10 +102,16 @@ fn step_choose(ui: &mut Ui, state: &mut AppState) {
 
 fn step_web_download(ui: &mut Ui, state: &mut AppState) {
   ui.label(theme::strong(tr("Step 1 of 3: download the file in your browser"), 14.0));
-  numbered(ui, 1, tr("Click the button below. autoeq.app opens in your normal browser."));
-  if ui.button(theme::with_icon(icons::GLOBE, tr("Open autoeq.app"))).on_hover_text(AUTOEQ_WEB_URL).clicked() {
-    shell::open_url(AUTOEQ_WEB_URL);
-  }
+  numbered(ui, 1, tr("Click a button below to open autoeq.app or squig.link in your browser."));
+  ui.horizontal(|ui| {
+    if ui.button(theme::with_icon(icons::GLOBE, tr("Open autoeq.app"))).on_hover_text(AUTOEQ_WEB_URL).clicked() {
+      shell::open_url(AUTOEQ_WEB_URL);
+    }
+    if ui.button(theme::with_icon(icons::GLOBE, tr("Open squig.link"))).on_hover_text(SQUIGLINK_WEB_URL).clicked() {
+      shell::open_url(SQUIGLINK_WEB_URL);
+    }
+  });
+  ui.label(theme::caption(tr("SquigLink: Select headphones → Equalizer → AutoEQ → Export")));
   numbered(ui, 2, tr("Type your headphone model into the search box and pick it from the list."));
   numbered(ui, 3, tr("As the equalizer app choose \"EqualizerAPO ParametricEq\" (not GraphicEq)."));
   numbered(ui, 4, tr("Click Download. The browser saves \"<model> ParametricEQ.txt\" to Downloads."));
@@ -120,7 +127,10 @@ fn step_web_find(ui: &mut Ui, state: &mut AppState) {
   if scan.parametric_files.is_empty() {
     ui.horizontal(|ui| {
       ui.spinner();
-      ui.label(trf("Waiting for a \"... ParametricEQ.txt\" in {} (checked every 2 s)...", &[&dir]));
+      ui.label(trf(
+        "Waiting for \"... ParametricEQ.txt\" or SquigLink \"filters.txt\" in {} (checked every 2 s)...",
+        &[&dir],
+      ));
     });
   } else {
     theme::status_line(ui, Severity::Success, tr("Found in Downloads (newest first):"));
@@ -419,8 +429,7 @@ fn refresh_downloads(ui: &mut Ui, state: &mut AppState) {
 
 fn review_file(state: &mut AppState, path: &Path, name: Option<&str>, back: Step) {
   let file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-  let default_name =
-    file_name.trim_end_matches(".txt").trim_end_matches(" ParametricEQ").trim_end_matches(" FixedBandEQ").to_string();
+  let default_name = default_profile_name(&file_name);
   let too_big = std::fs::metadata(path).map(|m| m.len()).ok().filter(|&len| len > MAX_EQ_FILE_BYTES);
   let read = match too_big {
     Some(len) => {
@@ -506,14 +515,46 @@ fn poll_index(ui: &mut Ui, state: &mut AppState) {
   state.headphones_ui.search_hits = None;
 }
 
+/// Strips `.txt` and AutoEQ / SquigLink filename suffixes when a non-empty model name remains.
+fn default_profile_name(file_name: &str) -> String {
+  let stem = strip_suffix_ci(file_name, ".txt").unwrap_or(file_name);
+  for suffix in [" ParametricEQ", " FixedBandEQ", " Filters", " EQ"] {
+    if let Some(prefix) = strip_suffix_ci(stem, suffix)
+      && !prefix.trim().is_empty()
+    {
+      return prefix.trim().to_string();
+    }
+  }
+  stem.trim().to_string()
+}
+
+fn strip_suffix_ci<'a>(s: &'a str, suffix: &str) -> Option<&'a str> {
+  let idx = s.len().checked_sub(suffix.len())?;
+  if !s.is_char_boundary(idx) {
+    return None;
+  }
+  s.get(idx..)?.eq_ignore_ascii_case(suffix).then(|| s.get(..idx))?
+}
+
 #[cfg(test)]
 mod tests {
-  use super::device_query;
+  use super::{default_profile_name, device_query};
 
   #[test]
   fn device_names_become_search_queries() {
     assert_eq!(device_query("Headphones (Rode NTH-100)"), "Rode NTH-100");
     assert_eq!(device_query("Realtek HD Audio 2nd output (Realtek(R) Audio)"), "");
     assert_eq!(device_query("Sluchátka (Jabra Evolve2 65)"), "Jabra Evolve2 65");
+  }
+
+  #[test]
+  fn cleans_autoeq_and_squiglink_file_names() {
+    assert_eq!(default_profile_name("Sennheiser HD 600 ParametricEQ.txt"), "Sennheiser HD 600");
+    assert_eq!(default_profile_name("Sennheiser HD 600 FixedBandEQ.txt"), "Sennheiser HD 600");
+    assert_eq!(default_profile_name("Moondrop Chu 2 Filters.txt"), "Moondrop Chu 2");
+    assert_eq!(default_profile_name("Moondrop Chu 2 filters.txt"), "Moondrop Chu 2");
+    assert_eq!(default_profile_name("Moondrop Chu 2 EQ.TXT"), "Moondrop Chu 2");
+    assert_eq!(default_profile_name("filters.txt"), "filters");
+    assert_eq!(default_profile_name(" EQ.txt"), "EQ");
   }
 }

@@ -21,6 +21,12 @@ const STRONG_GAIN_DB: f32 = 12.0;
 const PREAMP_TOLERANCE_DB: f32 = 1.5;
 /// Downloads files older than this are not offered as "just downloaded".
 const RECENT_DOWNLOAD: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+/// Generic `.txt` files larger than this are skipped when peeking for SquigLink exports.
+const MAX_PEEK_FILE_BYTES: u64 = 65_536;
+/// Stack buffer for peeking the start of a candidate `.txt` file without allocating it whole.
+const PEEK_BUFFER_BYTES: usize = 2048;
+/// Maximum number of newest generic `.txt` files peeked per Downloads scan.
+const MAX_PEEK_CANDIDATES: usize = 16;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct AutoEqEntry {
@@ -176,21 +182,25 @@ pub fn downloads_dir() -> Option<PathBuf> {
 
 /// Looks at the top level of `dir` only (cheap enough to repeat every few seconds).
 pub fn scan_downloads(dir: &Path) -> DownloadsScan {
-  let mut found: Vec<(std::time::SystemTime, PathBuf, String)> = Vec::new();
+  let mut found: Vec<(std::time::SystemTime, u64, PathBuf, String)> = Vec::new();
   if let Ok(entries) = std::fs::read_dir(dir) {
     for entry in entries.flatten() {
-      let Ok(modified) = entry.metadata().and_then(|m| m.modified()) else {
+      let Ok(meta) = entry.metadata() else {
+        continue;
+      };
+      let Ok(modified) = meta.modified() else {
         continue;
       };
       let name = entry.file_name().to_string_lossy().to_lowercase();
-      found.push((modified, entry.path(), name));
+      found.push((modified, meta.len(), entry.path(), name));
     }
   }
   found.sort_by_key(|f| std::cmp::Reverse(f.0));
   let now = std::time::SystemTime::now();
   let recent = |t: &std::time::SystemTime| now.duration_since(*t).map_or(true, |age| age <= RECENT_DOWNLOAD);
   let mut scan = DownloadsScan::default();
-  for (modified, path, name) in found {
+  let mut peeked = 0usize;
+  for (modified, len, path, name) in found {
     if name.ends_with(".zip") && name.starts_with("autoeq") {
       scan.autoeq_zip.get_or_insert(path);
     } else if name.ends_with(".txt") && recent(&modified) {
@@ -198,6 +208,11 @@ pub fn scan_downloads(dir: &Path) -> DownloadsScan {
         scan.parametric_files.push(path);
       } else if name.contains("graphiceq") || name.contains("fixedbandeq") {
         scan.other_variants.push(path);
+      } else if len <= MAX_PEEK_FILE_BYTES && peeked < MAX_PEEK_CANDIDATES {
+        peeked += 1;
+        if looks_like_parametric_eq(&path) {
+          scan.parametric_files.push(path);
+        }
       }
     }
   }
@@ -247,6 +262,34 @@ pub fn candidate_dirs(configured: Option<&Path>) -> Vec<PathBuf> {
 }
 
 // --- private helpers ---------------------------------------------------------------------
+
+/// Peeks the beginning of a `.txt` file using a stack buffer to detect SquigLink / Equalizer APO
+/// exports that don't include "ParametricEQ" in their filename (e.g. `filters.txt`).
+fn looks_like_parametric_eq(path: &Path) -> bool {
+  use std::io::Read;
+  let Ok(mut file) = std::fs::File::open(path) else {
+    return false;
+  };
+  let mut buf = [0u8; PEEK_BUFFER_BYTES];
+  let Ok(n) = file.read(&mut buf) else {
+    return false;
+  };
+  let Some(slice) = buf.get(..n) else {
+    return false;
+  };
+  let valid = match std::str::from_utf8(slice) {
+    Ok(s) => s,
+    Err(e) => slice.get(..e.valid_up_to()).and_then(|s| std::str::from_utf8(s).ok()).unwrap_or(""),
+  };
+  let trimmed = valid.trim_start_matches('\u{feff}').trim_start();
+  if trimmed.get(..10).is_some_and(|p| p.eq_ignore_ascii_case("graphiceq:")) {
+    return false;
+  }
+  valid.lines().any(|raw| {
+    let line = raw.trim().trim_start_matches('\u{feff}');
+    line.get(..6).is_some_and(|p| p.eq_ignore_ascii_case("filter")) && matches!(parse_filter_line(line), Some(Some(_)))
+  })
+}
 
 /// Some(Some(band)) = usable, Some(None) = filter switched OFF, None = not understood.
 fn parse_filter_line(line: &str) -> Option<Option<BiquadBand>> {
@@ -392,6 +435,50 @@ Filter 5: ON XYZ Fc 10 Hz\r\n";
     assert_eq!(scan.parametric_files.len(), 1);
     assert_eq!(scan.other_variants.len(), 1);
     assert!(scan.autoeq_zip.is_some());
+    let _ = std::fs::remove_dir_all(&dir);
+  }
+
+  #[test]
+  fn parses_squiglink_export_without_preamp_or_shelf_q() {
+    let squig = "Filter 1: ON LSC Fc 85 Hz Gain 4.5 dB\r\n\
+Filter 2: ON PK Fc 2400 Hz Gain -2.2 dB Q 1.80\r\n\
+Filter 3: ON HSC Fc 9500 Hz Gain -1.5 dB\r\n";
+    let eq = parse_parametric_eq(squig).unwrap();
+    assert_eq!(eq.preamp_db, 0.0);
+    assert_eq!(eq.skipped, 0);
+    assert_eq!(eq.bands.len(), 3);
+    assert_eq!(eq.bands[0].filter_type, FilterType::LowShelf);
+    assert!((eq.bands[0].q - 0.707).abs() < 1e-4);
+    assert_eq!(eq.bands[2].filter_type, FilterType::HighShelf);
+    assert!((eq.bands[2].q - 0.707).abs() < 1e-4);
+  }
+
+  #[test]
+  fn downloads_scan_detects_squiglink_and_respects_peek_limit() {
+    let dir = std::env::temp_dir().join(format!("ge_squig_downloads_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let squig_path = dir.join("filters.txt");
+    std::fs::write(&squig_path, "Filter 1: ON PK Fc 1000 Hz Gain -2.5 dB Q 1.41\n").unwrap();
+    // A generic `.txt` containing GraphicEQ must not be treated as parametric.
+    std::fs::write(dir.join("export.txt"), "GraphicEQ: 20 -1.0; 1000 0.0\n").unwrap();
+    // A file larger than MAX_PEEK_FILE_BYTES is skipped.
+    let big = format!("Filter 1: ON PK Fc 1000 Hz Gain 1.0 dB Q 1.0\n{}", "x".repeat(MAX_PEEK_FILE_BYTES as usize));
+    std::fs::write(dir.join("huge.txt"), big).unwrap();
+
+    let scan = scan_downloads(&dir);
+    assert_eq!(scan.parametric_files, vec![squig_path.clone()]);
+
+    // Now create MAX_PEEK_CANDIDATES newer non-EQ `.txt` files so `filters.txt` falls past the peek limit.
+    let older = std::time::SystemTime::now() - std::time::Duration::from_secs(600);
+    std::fs::File::options().write(true).open(&squig_path).unwrap().set_modified(older).unwrap();
+    for i in 0..MAX_PEEK_CANDIDATES {
+      std::fs::write(dir.join(format!("note_{i:02}.txt")), "plain text").unwrap();
+    }
+    let scan = scan_downloads(&dir);
+    assert!(!scan.parametric_files.contains(&squig_path), "older generic file beyond peek limit is skipped");
+
     let _ = std::fs::remove_dir_all(&dir);
   }
 
