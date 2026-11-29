@@ -1,22 +1,40 @@
-# Specifikace & handoff: Herní dynamika, stereo DSP, intenzita presetů a SquigLink
+# Specifikace & handoff: SquigLink, síla herních presetů (UI + Flyout) a optimalizace EQ cesty
 
-Výzkumný podklad a implementační plán připravený k přímé implementaci v další session. Respektuje
-architekturu GamersEqualizeru: **žádná virtuální zvukovka, žádný kernel driver, žádný síťový kód,
-nulové alokace v RT vlákně, `catch_unwind` v APO**.
+Implementační plán připravený k přímé implementaci na Windows. Respektuje architekturu a pravidla
+GamersEqualizeru: **0.00 ms přidané latence, žádná virtuální zvukovka, žádný síťový kód, nulové
+alokace v RT vlákně, přísná anti-cheat bezpečnost, 100% funkčnost pod Dolby Atmos / DTS:X a žádný
+bump `shm_version!` (není nutná reinstalace APO)**.
 
 ---
 
-## Přehled fází a závislostí
+## Proč tento rozsah (co bylo vědomě vypuštěno)
 
-| Fáze | Oblast                                        | Změna APO / SHM | Klíčové soubory                                                     |
-| ---- | --------------------------------------------- | --------------- | ------------------------------------------------------------------- |
-| A    | SquigLink kompatibilita                       | Ne              | `output_eq/autoeq.rs`, `ui/tab_headphones/autoeq_wizard.rs`         |
-| B    | Intenzita herních presetů                     | Ne              | `output_eq/settings.rs`, `output_eq/publish.rs`, `ui/tab_eq.rs`     |
-| C    | Stereo DSP a herní dynamika (offline prototyp)| Ne              | `common/src/game_dynamics.rs`, `common/examples/game_dyn_sim.rs`    |
-| D    | Game Leveller + Stereo Enhancer v APO a UI    | Ano (1× bump)   | `common/src/shm/`, `apo/src/stream.rs`, `output_eq/`, `ui/tab_eq.rs`|
+- **`AdaptiveFootstepEq` vypuštěno:** dynamické selektivní vytahování pásma kroků odporuje pravidlu
+  anti-cheat bezpečnosti v `AGENTS.md` (žádné herně specifické detektory zvuků) a v praxi způsobuje
+  šumové dýchání.
+- **`StereoEnhancer` (Mid/Side Width + Bass Mono) vypuštěno:** na moderních noteboocích a PC s
+  aktivním **Dolby Atmos / DTS:X** teče v `SFX` buď 7.1 stream (kde 2ch M/S neběží), nebo ticho
+  (objektové audio `SFX` obchází); za Atmos/DTS nebo u her s vlastním HRTF (*CS2*, *Valorant*)
+  navíc Mid/Side manipulace poškozuje fázová HRTF vodítka a zhoršuje předozadní lokalizaci.
+- **`GameLeveller` v `SFX` odloženo:** hry s nativním objektovým prostorovým zvukem (*The Division
+  2*, *Call of Duty*, *Battlefield*, *Overwatch 2*, *Cyberpunk 2077*…) `SFX` kompletně obcházejí
+  (viz `win_audio/ducking/unheard.rs`), zatímco v `EFX` by nelineární komprese pumpovala i Discord.
 
-Doporučené pořadí: **A + B** (rychlý PR bez reinstalace APO) → **C** (offline poslech a ladění na
-WAV v `test_data/private/`) → **D** (jeden společný bump `shm_version!` 25 → 26).
+To, co zůstává níže, má **0.00 ms latenci**, funguje u **100 % her včetně Dolby Atmos a DTS:X** i u
+všech profilů naimportovaných z databáze **SteelSeries Sonar**, neovlivní Discord ani hudbu a
+nevyžaduje změnu layoutu sdílené paměti.
+
+---
+
+## Přehled fází
+
+| Fáze | Oblast                                                | Změna APO / SHM | Klíčové soubory                                                       |
+| ---- | ----------------------------------------------------- | --------------- | --------------------------------------------------------------------- |
+| A    | SquigLink kompatibilita v AutoEQ průvodci             | Ne              | `output_eq/autoeq.rs`, `ui/tab_headphones/autoeq_wizard.rs`           |
+| B    | Síla herního presetu per-profil (okno + Tray Flyout)  | Ne              | `output_eq/`, `ui/tab_eq.rs`, `flyout.rs`, `flyout/paint.rs`, `daemon.rs` |
+| C    | Výkonnostní a zero-click optimalizace EQ a UI cesty   | Bez SHM bumpu   | `output_eq/publish.rs`, `output_eq/auto_preamp.rs`, `common/src/biquad.rs`, `common/src/limiter.rs` |
+
+Doporučené pořadí commitů: **A** → **B** → **C** (po každém kroku musí projít `scripts/check.ps1`).
 
 ---
 
@@ -24,176 +42,171 @@ WAV v `test_data/private/`) → **D** (jeden společný bump `shm_version!` 25 �
 
 ### Zjištění z průzkumu kódu
 - `crates/gamersequalizer-daemon/src/output_eq/autoeq.rs`:
-  - `parse_parametric_eq` (ř. 43) a `parse_filter_line` (ř. 252) **už teď podporují** formát
-    SquigLinku (`Preamp: ...`, `Filter N: ON PK|LSC|HSC|LSQ|HSQ|LP|HP|NO Fc ... Hz Gain ... dB Q ...`,
-    čárky i tečky).
-  - **Co chybí č. 1 — `scan_downloads` (ř. 178–205):** dnes bere jen soubory s
-    `name.contains("parametriceq")`. SquigLink exportuje soubory pojmenované typicky
-    `filters.txt`, `<Model> Filters.txt` nebo `<Model> EQ.txt`, takže je průvodce v `Downloads`
-    vůbec nenajde.
-  - **Co chybí č. 2 — `review_file` (`autoeq_wizard.rs` ř. 420–423):** výchozí název profilu
-    odřezává jen `" ParametricEQ"` a `" FixedBandEQ"`, ne `" Filters"` / `" EQ"`.
-  - **Co chybí č. 3 — `step_web_download` (`autoeq_wizard.rs` ř. 102–113):** nabízí tlačítko jen
-    na `https://autoeq.app`.
+  - `parse_parametric_eq` (ř. 43) a `parse_filter_line` (ř. 252) **už podporují** formát SquigLinku
+    (`Preamp: ...`, `Filter N: ON PK|LSC|HSC|LSQ|HSQ|LP|HP|NO Fc ... Hz Gain ... dB Q ...`, čárky i
+    tečky).
+  - **Chybí č. 1 — `scan_downloads` (ř. 178–205):** bere jen soubory s `name.contains("parametriceq")`.
+    SquigLink exportuje soubory pojmenované typicky `filters.txt`, `<Model> Filters.txt` nebo
+    `<Model> EQ.txt`, takže je průvodce ve `Downloads` nenajde.
+  - **Chybí č. 2 — `review_file` (`autoeq_wizard.rs` ř. 420–423):** výchozí název profilu odřezává
+    jen `" ParametricEQ"` a `" FixedBandEQ"`, ne `" Filters"` / `" EQ"`.
+  - **Chybí č. 3 — `step_web_download` (`autoeq_wizard.rs` ř. 102–113):** nabízí tlačítko jen na
+    `https://autoeq.app`.
 
 ### Konkrétní změny
 1. **`output_eq/autoeq.rs`:**
-   - V `scan_downloads` pro čerstvé `.txt` soubory (≤ 64 KB), které neobsahují `parametriceq` /
-     `graphiceq` / `fixedbandeq`, nakouknout do začátku souboru (první ~2 KB): pokud obsahuje
-     `Filter` řádek parsovatelný přes `parse_filter_line` (a není to `GraphicEQ:`), zařadit do
+   - V `scan_downloads` už se při čtení adresáře volá `entry.metadata()` (ř. 182) — vzít z ní rovnou
+     i `metadata.len()`, aby nevznikl žádný další `stat` syscall.
+   - Pro čerstvé `.txt` soubory (`len <= 65_536`), které neobsahují `parametriceq` / `graphiceq` /
+     `fixedbandeq`, zkontrolovat obsah **nejvýše u 16 nejnovějších** kandidátů pomocí pevného stack
+     bufferu `[u8; 2048]` (`File::read`, žádná heap alokace celého souboru): pokud začátek nezačíná
+     `GraphicEQ:` a obsahuje alespoň jeden řádek parsovatelný přes `parse_filter_line`, zařadit do
      `scan.parametric_files`.
-   - `check_file` (ř. 152): ověřit, že soubor bez `Preamp:` (`parsed.preamp_db == 0.0`) nevyvolá
-     falešné varování (už dnes má podmínku `parsed.preamp_db != 0.0`, jen pokrýt testem).
    - Přidat unit testy pro SquigLink export (`filters.txt` bez `Preamp:`, `LSC`/`HSC` bez `Q`,
-     detekce v `scan_downloads`).
+     detekce v `scan_downloads` a limit počtu nahlížených souborů).
 2. **`ui/tab_headphones/autoeq_wizard.rs`:**
-   - V `step_web_download` přidat vedle `Open autoeq.app` druhé tlačítko/odkaz na `squig.link`
-     (`const SQUIGLINK_URL: &str = "https://squig.link";`, otevírá se přes `shell::open_url`) se
-     stručnou poznámkou: *„Vyber sluchátka → záložka Equalizer → AutoEQ → Export“*.
-   - V `review_file` očistit i přípony `" Filters"` / `" filters"` / `" EQ"`.
-   - V `step_web_find` upravit čekací text, aby nezmiňoval jen `ParametricEQ.txt`.
+   - V `step_web_download` přidat vedle `Open autoeq.app` druhé tlačítko na `https://squig.link`
+     (otevírá se přes `shell::open_url`) se stručným návodem:
+     *„Vyber sluchátka → Equalizer → AutoEQ → Export“*.
+   - V `review_file` očistit i přípony `" Filters"`, `" filters"` a `" EQ"` (case-insensitive na
+     konci názvu, pokud před nimi zůstane neprázdný název modelu).
+   - V `step_web_find` upravit čekací text, aby zmiňoval i export ze SquigLinku (`filters.txt`).
 3. **`i18n_cs.rs`:** doplnit překlady nových/upravených řetězců.
 
 ---
 
-## Fáze B — Škála intenzity u herních presetů (bez změny APO/SHM)
+## Fáze B — Síla herního presetu per-profil v okně i Tray Flyoutu (bez změny APO/SHM)
 
-### Zjištění z průzkumu kódu
-- `output_eq/publish.rs` je jediné místo, které spojuje vrstvy pro:
-  - graf + preamp (`recompute` ř. 87, `volume_change` ř. 99),
-  - Output APO (`apply` ř. 49–69),
-  - inverzi na Chat/Media streamech (`stream_eq` ř. 71–76, 129–140).
-- **Důležitý detail v `ui/tab_eq.rs` (ř. 100–110):**
-  - `band_editor` kreslí a edituje surové `profile.bands` (oranžová křivka + body), zatímco
-    zelená křivka `Combined` pochází z `state.output_eq.result.combined_curve`.
-  - Proto musí škálování být **nedestruktivní** (uložený profil zůstává 100 %), ale v legendě/pod
-    grafem ukážeme jasný popisek, když `game_eq_intensity != 1.0`, aby uživatel viděl, proč je
-    zelená kombinovaná křivka silnější/jemnější než oranžové body.
+### Klíčová návrhová rozhodnutí
+1. **Per-profil uložení mimo samotný soubor profilu (`OutputEqSettings`):**
+   - Presety ze SteelSeries Sonaru i herní mixy se výrazně liší hra od hry (*CS2 / Tarkov* mají
+     ostré `+8` až `+10 dB` zdvihy, příběhové hry jemné `+3 dB`), takže síla presetu musí být
+     zapamatovaná **pro každý herní profil zvlášť**.
+   - Ukládáme ji do `OutputEqSettings` (`output_eq.json`) jako
+     `pub game_intensity_by_profile: BTreeMap<String, f32>` (výchozí `1.0` = `100 %`; hodnota `1.0`
+     se z mapy maže, aby JSON zůstal čistý), **nikoliv** do `profiles/game/<hra>.json`:
+     - změna intenzity nevyvolává stav „neuložené změny v profilu“ (`out_eq_unsaved`),
+     - soubory Sonar presetů na disku zůstávají bitově původní, takže `import_sonar` při budoucím
+       reimportu ze Sonaru neododsune profil do `_deleted` a uživatel nepřijde o nastavené síly u
+       jednotlivých her,
+     - synchronizace mezi oknem a službou (`daemon`) už pro `output_eq.json` hotově funguje přes
+       `ShmHeader::out_settings_version` (`OutputEq::tick` v `output_eq/detection.rs` ř. 87–96).
+2. **Chování filtrů (včetně SteelSeries Sonar presetů):**
+   - Rozsah: **`0.0 ..= 1.5` (`0 % ..= 150 %`)**.
+   - Pro `intensity == 0.0`: vrátit prázdnou herní vrstvu (`Vec::new()`), aby `0 %` vyřadilo i
+     případné `HighPass` / `LowPass` / `Notch` filtry v Sonar presetech a znamenalo skutečně `0 dB`
+     rovnou čáru.
+   - Pro `intensity > 0.0`: u pásem s `b.filter_type.uses_gain()` (`Peaking`, `LowShelf`,
+     `HighShelf`) vynásobit `gain_db *= intensity` a zavolat `clamp_parameters()` (`±24 dB`);
+     `HighPass` / `LowPass` / `Notch` ponechat beze změny; `profile.gain_db` (ruční trim hlasitosti
+     profilu) neškálovat.
+   - Škálování se provádí **pouze pro herní vrstvu** (jednou metodou `OutputEq::scaled_game_bands`),
+     nikdy pro `Chat` / `Media` profily v `bus_result`. Protože `game_applied` v `OutputEq::apply`
+     jde rovnou do `stream_eq` (`invert_bands`), inverze pro Discord a prohlížeč v `Stream APO` se
+     přizpůsobí na setinu decibelu automaticky.
+3. **Žádné `sync_all()` na disk během tažení myší:**
+   - `write_atomic` volá `file.sync_all()`, což na NTFS trvá několik ms. Při tažení posuvníku (v
+     egui okně i v Tray Flyoutu) se volá pouze `apply(shm)` v paměti; zápis `save_settings(shm)` se
+     provede až při puštění myši (`drag_stopped()` v egui / `save == true` ve flyoutu) nebo při
+     kliknutí na tlačítko.
 
 ### Konkrétní změny
 1. **`output_eq/settings.rs`:**
-   - Přidat `pub game_eq_intensity: f32` s defaultem `1.0` (celý struct už má `#[serde(default)]`,
-     takže stačí nastavit `1.0` v `Default::default()`).
-   - Přidat helper `pub fn clamped_game_intensity(&self) -> f32 { self.game_eq_intensity.clamp(0.0, 1.5) }`.
+   - Přidat `pub game_intensity_by_profile: BTreeMap<String, f32>` (`#[serde(default, skip_serializing_if = "BTreeMap::is_empty")]`).
+   - Přidat metody `pub fn game_intensity(&self, profile_name: &str) -> f32` (vrací hodnotu
+     oříznutou na `0.0..=1.5`, default `1.0`) a
+     `pub fn set_game_intensity(&mut self, profile_name: &str, value: f32)` (při
+     `(v - 1.0).abs() < 0.005` klíč z mapy odebere, jinak uloží zaokrouhlené na setiny).
 2. **`output_eq/publish.rs`:**
-   - Přidat pomocnou funkci `scale_game_bands(bands: &[BiquadBand], intensity: f32) -> Vec<BiquadBand>`:
-     pro každé pásmo, kde `b.filter_type.uses_gain()` (`Peaking`, `LowShelf`, `HighShelf`),
-     vynásobí `gain_db *= intensity` a zavolá `clamp_parameters()`. HP/LP/Notch nechá beze změny.
-   - Použít ji v `recompute` (před `volume_change`) i v `apply` (před `expand_slopes` a
-     `write_out_eq`). Protože `game_applied` jde rovnou do `stream_eq`, inverze na Chat/Media se
-     přizpůsobí automaticky a bez dalšího kódu.
-3. **`ui/tab_eq.rs`:**
-   - Na kartě Game EQ (u `volume_row` na ř. 95–99) přidat řádek **Intenzita profilu**: slider
-     `0%..=150%` (nebo `0.0..=1.5` zobrazovaný v procentech) + 3 rychlá tlačítka
-     `60%` (*Jemná*), `100%` (*Normální*), `140%` (*Agresivní*).
-   - Změna ukládá přes `state.output_eq_do(|eq, shm| eq.save_settings(shm))` (stejně jako
-     `loudness_match` na ř. 316) — tím se automaticky promítne i do daemonu přes
-     `out_settings_version`.
-4. **Testy (`output_eq/publish.rs` nebo `output_eq/mod.rs`) & `i18n_cs.rs`:**
-   - Test: `intensity = 0.0` vynuluje gain herní vrstvy (včetně `stream_eq` inverze), `1.5`
-     škáluje jen `uses_gain()` pásma a respektuje `clamp_parameters()`.
+   - Přidat `pub fn scale_bands(bands: &[BiquadBand], intensity: f32) -> Vec<BiquadBand>`.
+   - V `recompute` a `apply` použít naškálovaná pásma aktivního herního profilu (upravit
+     `volume_change`, aby přijímal buď přímo pásma + `user_gain`, nebo oddělit herní vrstvu od
+     `bus_layers` pro `Chat`/`Media`, aby `Chat` a `Media` zůstaly 100% nedotčené).
+3. **Okno — `ui/tab_eq.rs`:**
+   - Na kartě Game EQ (pod `volume_row` na ř. 97, když `game_profile().is_some()`) přidat řádek
+     **Preset strength** (*Síla presetu*): posuvník `0 % ..= 150 %` + rychlá tlačítka
+     `60 %` (*Gentle*), `100 %` (*Original*), `130 %` (*Strong*).
+   - Během `changed()` volat `state.apply_output_eq()`, při puštění tažení / kliknutí na rychlé
+     tlačítko volat `state.output_eq_do(|eq, shm| eq.save_settings(shm))`.
+   - Pod grafem u legendy (ř. 118–125) zobrazit stručný popisek, pokud je síla presetu `!= 100 %`
+     (např. *„Game profile at 65 % — dots show the unscaled preset“*).
+4. **Tray Flyout — `flyout.rs`, `flyout/paint.rs`, `daemon.rs`:**
+   - Do `MixChannel` (`flyout.rs` ř. 113) přidat variantu `GameEq`.
+   - **Kdy se řádek zobrazí (`daemon.rs` `flyout_channels`):** pouze když `output_eq.settings.enabled`
+     a `output_eq.game_profile().is_some()` (běží rozpoznaná hra s profilem nebo je zvolený fallback
+     profil). Na ploše bez hry nepřidává do flyoutu nic.
+   - **Rozsah a formát zadarmo přes existující `ChannelLevel`:** předat
+     `ChannelLevel { volume: intensity, muted: !output_eq.settings.game_enabled, max: 1.5 }` —
+     `channel_rows` i `paint.rs` (ř. 912) už nativně počítají s `max > 1.0` a automaticky vypíšou
+     `0 %` .. `100 %` .. `150 %`.
+   - **Vizuál (`flyout.rs` & `flyout/paint.rs`):**
+     - Ikona `icons::EQUALIZER` (nebo `icons::SLIDERS` dle `ui/theme.rs`) v barvě `LAYER_COLOR` /
+       `GAME_COLOR`.
+     - Na pozici `100 %` (`x0 + (x1 - x0) * (1.0 / 1.5)`) vykreslit jemnou svislou rysku `100 %` na
+       dráze slideru, aby šlo myší snadno trefit originál.
+     - Název řádku (zobrazený v hover tooltipu): `Game EQ: <název aktivního profilu>`.
+     - **Kliknutí na ikonu vlevo (`mutes() == true`):** přepíná `output_eq.settings.game_enabled` —
+       hráč tak přímo ve hře dostane okamžité **A/B porovnání ušima** jedním klikem (při vypnutí
+       zůstane řádek viditelný jako ztlumený, aby šel opět zapnout).
+   - **Zpracování změny v `daemon.rs` (`Change::Channel { channel: MixChannel::GameEq, ... }`):**
+     aktualizovat `output_eq.settings` (`set_game_intensity` + `game_enabled = !muted`), zavolat
+     `output_eq.apply(header)` a při `save == true` zavolat `output_eq.save_settings(header)` (což
+     atomicky uloží `output_eq.json` a zvedne `out_settings_version` pro případně otevřené okno).
+5. **Testy & `i18n_cs.rs`:**
+   - Unit testy: škálování na `0 %` (vypne i `HighPass`), `60 %`, `150 %` (clamp na `24 dB`), přesná
+     inverze v `stream_eq`, `Chat`/`Media` profily neovlivněny, `MixChannel::GameEq` round-trip
+     `0..1.5` ve `flyout.rs`.
+   - České překlady v `i18n_cs.rs`.
 
 ---
 
-## Fáze C — Stereo DSP a herní dynamika (offline prototyp v `common`)
+## Fáze C — Výkonnostní a zero-latency optimalizace EQ cesty (bez bumpu `shm_version!`)
 
-### Návrh modulu `crates/gamersequalizer-common/src/game_dynamics.rs` (nebo `game_dynamics/`)
+Samotná biquad smyčka v `crates/gamersequalizer-common/src/biquad.rs` už má **0.00 ms latenci**, SoA
+stav v `f64` a runtime `FMA` vektorizaci (`sample_outer_lanes_fma::<CH>`). V navazujícím kódu jsou
+ale čtyři konkrétní místa, kde ušetříme reálné CPU cykly v `audiodg.exe` i v UI a odstraníme drobné
+lupnutí při změně počtu filtrů:
 
-Postavit přesně po vzoru `crates/gamersequalizer-common/src/ducking/` (`tuning.rs` s makrem
-`game_dyn_tuning!`, nulové alokace v `process`, deterministické unit testy) a znovupoužít
-`BiquadCoefficients` / `BiquadCascade` z `crates/gamersequalizer-common/src/biquad.rs` a
-`soft_limit` z `crates/gamersequalizer-common/src/limiter.rs`.
-
-1. **`GameLeveller` (stereo-linked náhrada za Loudness Equalization):**
-   - **Detektor úrovně:** sdílená obálka pro všechny kanály (max/RMS přes rámec), aby se **nikdy
-     nerozbilo směrování kroků v L/R obrazu**.
-   - **Noise-floor gate:** pod `noise_floor_db` (např. `-55 dBFS`) leveller nezvedá zisk (drží
-     aktuální nebo plynule klesá k `0 dB`), takže ticho v menu nešumí.
-   - **Komprese + makeup:** cílová úroveň `target_db` (např. `-20 dBFS`), maximální zdvih
-     `max_boost_db` (`+5 / +9 / +12 dB` dle presetu), rychlý attack (`2 ms`) proti
-     výstřelům/explozím, nastavitelný release (`90–250 ms`).
-   - **Finální ochrana:** `soft_limit` z `limiter.rs`.
-2. **`AdaptiveFootstepEq`:**
-   - Jeden stereo peaking biquad (`footstep_freq_hz = 2800 Hz`, `Q = 1.0`, `gain_db` dle presetu),
-     přimíchávaný podle hladké obálky `boost_env` (`attack ~2 ms`, `release ~100 ms`):
-     - `boost_target = 1.0`, pokud je stereo peak pod prahem hlasitých událostí (`reject_thresh_db`
-       kolem `-14 dBFS`) a nad noise floorem, jinak `0.0`.
-     - Výstup: `x += (peaking(x) - x) * boost_env` — žádné přepočítávání biquad koeficientů za běhu.
-3. **`StereoEnhancer` (pouze pro 2kanálové stereo, u jiného počtu kanálů pass-through):**
-   - Mid/Side dekódování: `mid = 0.5 * (L + R)`, `side = 0.5 * (L - R)`.
-   - **Bass Mono:** LR4 high-pass filtr na `side` (dvě kaskádované 2nd-order Butterworth HP sekce s
-     `Q = 0.70710678`, default `100 Hz`) — vyčistí sub-basy do středu a zlepší čitelnost směru.
-   - **Constant-loudness Width:** `side_gain = 1.0 + width_pct / 100.0`, `mid_gain = 2.0 - side_gain`
-     (default jemný `+10 %`, v UI omezeno na `0..+30 %`, aby se neničila fáze).
-   - Zpětné kódování `wet_l = mid + side`, `wet_r = mid - side`.
-   - 0 ms latence, zanedbatelné CPU (~2 biquad sekce na jeden kanál `side`).
-4. **Presety (`GameDynPreset`):**
-   - `Off`: pass-through.
-   - `Subtle`: jemný leveller (`max_boost +5 dB`, `release 250 ms`), bez adaptive EQ.
-   - `Balanced`: střední leveller (`max_boost +9 dB`, `release 160 ms`) + jemný adaptive footstep
-     boost (`+2 dB`).
-   - `Competitive`: rychlý leveller (`max_boost +12 dB`, `release 90 ms`) + adaptive footstep boost
-     (`+3.5 dB`).
-5. **Offline simulátor (`crates/gamersequalizer-common/examples/game_dyn_sim.rs`):**
-   - Po vzoru `crates/gamersequalizer-common/examples/duck_sim.rs`: načte stereo 48 kHz WAV,
-     prožene `GameDynamics`, uloží výstupní WAV a vypíše statistiku (průměrný/max boost, max
-     redukce, peak, CPU čas). Umožní poslechově doladit konstanty na reálných nahrávkách v
-     `test_data/private/` ještě před zásahem do APO.
+1. **Vyřazení `0 dB` („mrtvých“) filtrů před odesláním do APO (`output_eq/publish.rs` & `common/src/profile.rs`):**
+   - Presety ze SteelSeries Sonaru mívají v databázi zapnutých všech 10 sekcí (`enabled: true`), i
+     když část z nich má `gain_db == 0.0` (a totéž nastává u malých zisků při nízké intenzitě). Dnes
+     se tyto jednotkové biquady počítají na každém vzorku v `OutputProcessor` a navíc se duplikují s
+     `-0.0 dB` do každého `StreamProcessor` (Discord, prohlížeč) a zabírají sloty z limitu 32/64.
+   - V `publish.rs` (`enabled_stages`) a v `invert_bands` (`profile.rs` ř. 164) vynechat pásma, kde
+     `b.filter_type.uses_gain() && b.gain_db.abs() < 1e-4`. Funguje okamžitě i se stávajícím
+     nainstalovaným APO.
+2. **Zachování paměti předchozích sekcí v `BiquadCascade::set_bands` (`common/src/biquad.rs` ř. 55 & 256):**
+   - Dnes při jakékoliv změně počtu sekcí (`self.coefs.len() != old_len` — např. při startu/ukončení
+     hry nebo vypnutí `Game EQ` ve flyoutu) volá `FilterState::resize_and_zero` plošné `reset()` a
+     vynuluje `z1`/`z2` i prvním sekcím **sluchátkové kalibrace (`hp`)**, což může na basovém
+     shelfu jemně lupnout.
+   - Upravit `FilterState::resize(len)` tak, aby pouze změnil délku (`z1.resize(len, 0.0)`,
+     `z2.resize(len, 0.0)`): stávající sekce na začátku (`hp`) si udrží plynulý stav a pouze nově
+     přidané sekce na konci začnou z nuly. Pokrýt unit testem v `biquad.rs`.
+3. **Read-only fast-path v `PeakLimiter::process` (`common/src/limiter.rs` ř. 41–52):**
+   - V `OutputProcessor` běží `PeakLimiter` na každém bloku. Po 99,9 % času je `self.gain == 1.0` a
+     žádný vzorek v bloku nepřekračuje `LIMITER_KNEE` (`0.95`, `-0.45 dBFS`), ale dnešní kód přesto
+     na každém vzorku násobí `* 1.0`, větví a zapisuje zpět do bufferu.
+   - Přidat na začátek `PeakLimiter::process` rychlou kontrolu: pokud `self.gain >= 1.0 - 1e-6` a
+     všechny vzorky v `buf` jsou konečné s `s.abs() <= LIMITER_KNEE`, okamžitě vrátit `return;`
+     (čistý sekvenční read-only průchod, který LLVM automaticky vektorizuje přes AVX2/SSE2 bez
+     jediného zápisu do paměti).
+4. **Rychlý přepočet 512bodové křivky při tažení sliderů (`output_eq/auto_preamp.rs`):**
+   - Kešovat logaritmickou mřížku 512 frekvencí v `OnceLock<[f32; FREQ_POINTS_COUNT]>` místo
+     opakovaného volání `512× exp()` a alokací při každém snímku tažení posuvníku.
+   - V `BiquadCoefficients::response_db_at` spočítat `cos_2w` a `sin_2w` přes goniometrické identity
+     (`cos_2w = 2.0 * cos_w * cos_w - 1.0`, `sin_2w = 2.0 * sin_w * cos_w`) místo druhého volání
+     transcendentních funkcí `(2.0 * w).cos()` a `(2.0 * w).sin()`.
 
 ---
 
-## Fáze D — Napojení do SHM, Stream APO, daemonu a UI
+## Ověření na Windows
 
-### Architektonické rozhodnutí: `StreamProcessor` (`stream.rs`), ne `OutputProcessor`
-- Nelineární dynamiku nelze invertovat na Chat/Media streamech tak jako lineární biquad EQ.
-- Umístění v `crates/gamersequalizer-apo/src/stream.rs` pouze pro `bus == StreamBus::Game`:
-  - Řetězec v `StreamProcessor::process` (ř. 98–104):
-    `process_eq` → **`process_game_dynamics`** → `duck` (Automatic ChatMix).
-  - Discord (Chat), Spotify/prohlížeč (Media) a sidetone zůstanou 100 % nedotčené.
-  - Při přepnutí `bus` mimo `Game`, při `master_bypass`, při výpadku `owner_live` nebo po mezeře
-    `GAP_HNS` (500 ms, viz `ducking::GAP_HNS`) plynule vyfadovat (`STREAM_FADE_SECONDS`, stejný
-    princip jako `EqFade` v `crates/gamersequalizer-apo/src/eq_fade.rs`) a resetovat stav obálek.
-
-### Checklist souborů pro jediný bump `shm_version!` (25 → 26)
-1. **`crates/gamersequalizer-common/src/shm/mod.rs`:**
-   - Zvednout `shm_version!` z `25` na `26`, aktualizovat `SHM_LAYOUT_SIZE`.
-   - Přidat `pub const GAME_DYN_SLOTS: usize = 32;` (po vzoru `DUCK_TUNE_SLOTS = 48`).
-2. **`crates/gamersequalizer-common/src/shm/header.rs`:**
-   - Do `ShmHeader` a `init_defaults` přidat:
-     - `pub game_dyn_mode: AtomicU32` (`0=Off, 1=Subtle, 2=Balanced, 3=Competitive`),
-     - `pub game_dyn_stereo_width_pct: AtomicI32` (`0` = vypnuto),
-     - `pub game_dyn_bass_mono_hz: AtomicU32` (`0` = vypnuto, např. `100` Hz),
-     - `pub game_dyn_tune_version: AtomicU32`,
-     - `pub game_dyn_tune: [AtomicI32; GAME_DYN_SLOTS]`.
-3. **`crates/gamersequalizer-common/src/shm/mirror.rs`:**
-   - Zkopírovat nová pole v `copy_controls_from` (hodnoty nejdřív, `game_dyn_tune_version` až po
-     změně — identicky jako `duck_tune` na ř. 41–49).
-   - Pokrýt testem v `crates/gamersequalizer-common/src/shm/tests.rs`.
-4. **`crates/gamersequalizer-apo/src/stream.rs`:**
-   - Přidat do `StreamProcessor` pole `dynamics: GameDynamics` (alokováno v `create`, žádné
-     alokace v `process`) + `dyn_tune_version: u32` + `dyn_wet: f32` (crossfade).
-   - Přidat testy do `crates/gamersequalizer-apo/src/tests.rs` (Game stream se zpracuje, Chat/Media
-     stream je bitově nedotčený, bypass plynule vyfaduje).
-5. **`crates/gamersequalizer-daemon/src/output_eq/settings.rs` & `publish.rs`:**
-   - Do `OutputEqSettings` přidat `game_dynamics_mode` (enum s `#[serde(other)]` pro
-     forward-kompatibilitu), `game_stereo_enhancer: bool`, `game_stereo_width_pct: i32` (default
-     `10`), `game_bass_mono_hz: u32` (default `100`).
-   - Publikovat do SHM v `OutputEq::apply`.
-   - Volitelně načíst `%APPDATA%\GamersEqualizer\game_dyn_tuning.json` v daemonu (stejně jako
-     `duck_tuning.json`), aby šlo dolaďovat parametry bez reinstalace APO.
-6. **`crates/gamersequalizer-daemon/src/ui/tab_eq.rs` & `i18n_cs.rs`:**
-   - Na kartu Game EQ přidat kompaktní kartu/sekci **Game dynamics** (*Off / Subtle / Balanced /
-     Competitive*) + volitelný toggle **Stereo enhancer (Bass Mono + Width)**.
-   - Pokud Stream APO neběží / není nainstalované, ukázat krátkou `Severity::Info` poznámku
-     (stejný vzor jako na Chat/Media záložkách).
-
----
-
-## Ověření a hranice rozsahu
-
-- **Povinný gate před commitem každé fáze:** `scripts/check.ps1` (fmt, clippy na 0 varování vč.
-  `debug-capture` a `cpu-stats`, workspace + vendor + installer testy).
-- **Měření po Fázi D:** build s `-CpuStats` a kontrola `[Cpu]` logu Stream APO + poslechový test
-  na hře společně s Discordem (ověřit, že Discord nepumpuje a Automatic ChatMix funguje normálně).
-- **Vědomě mimo rozsah:** virtuální audio zařízení, multikanálová HRIR virtualizace, síťový kód,
-  fallback dynamiky v `output.rs`.
+- **Povinný gate po každé fázi:** `.\scripts\check.ps1` (fmt, clippy na 0 varování vč.
+  `debug-capture` a `cpu-stats`, workspace + vendor + installer testy v PS 7 i Windows PS 5.1).
+- **Živá zkouška:**
+  1. AutoEQ průvodce → stáhnout `filters.txt` ze `squig.link`, ověřit automatické nalezení ve
+     `Downloads` a čistý předvyplněný název profilu.
+  2. Spustit hru se Sonar profilem + Discord → vyzkoušet posuvník síly presetu v okně i v Tray
+     Flyoutu (včetně kliknutí na ikonu pro okamžitý A/B bypass `Game EQ`), zkontrolovat plynulost
+     bez lupnutí a ověřit, že se po restartu hry načte uložená síla daného profilu.
