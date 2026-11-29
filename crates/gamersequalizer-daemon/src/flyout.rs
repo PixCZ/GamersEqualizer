@@ -637,7 +637,7 @@ fn channel_rows(levels: Option<Vec<(MixChannel, ChannelLevel)>>, game_eq_profile
       let max = if l.max.is_finite() && l.max > 0.0 { l.max } else { 1.0 };
       let volume = if l.volume.is_finite() { (l.volume / max).clamp(0.0, 1.0) } else { 1.0 };
       let name = match (channel, game_eq_profile) {
-        (MixChannel::GameEq, Some(profile)) => crate::i18n::trf("Game EQ: {}", &[&tr(profile)]),
+        (MixChannel::GameEq, Some(profile)) => crate::i18n::trf("Game EQ strength: {}", &[&tr(profile)]),
         _ => channel.name().to_string(),
       };
       Row { target: Target::Channel(channel), name, volume, muted: l.muted, max, pid: 0, icon: None }
@@ -682,7 +682,7 @@ impl MixChannel {
       Self::MicLoudness => tr("Mic loudness (voice leveler)"),
       Self::Balance => tr("ChatMix: game / chat balance"),
       Self::DuckStrength => tr("Automatic ChatMix strength"),
-      Self::GameEq => tr("Game EQ"),
+      Self::GameEq => tr("Game EQ strength"),
     }
   }
 
@@ -708,7 +708,7 @@ impl MixChannel {
       Self::Mic | Self::MicLoudness => (icons::MIC, MIC_COLOR),
       // Its slider fills from the middle in the color of the side it favors (`paint::draw_shapes`).
       Self::Balance | Self::DuckStrength => (icons::CHATMIX, CHAT_COLOR),
-      Self::GameEq => (icons::EQ_CURVE, LAYER_COLOR),
+      Self::GameEq => (icons::EQUALIZER, LAYER_COLOR),
     }
   }
 }
@@ -1856,7 +1856,7 @@ mod tests {
     );
     let eq_row = eq_rows.first().unwrap();
     assert!(eq_row.mutes());
-    assert_eq!(eq_row.name, "Game EQ: The Division 2");
+    assert_eq!(eq_row.name, "Game EQ strength: The Division 2");
     assert!((eq_row.volume - 1.0 / 1.5).abs() < 1e-6);
     assert_eq!(
       channel_change(MixChannel::GameEq, eq_row, true),

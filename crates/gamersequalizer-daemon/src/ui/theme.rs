@@ -64,8 +64,6 @@ pub mod icons {
   pub const GLOBE: Icon = Icon { glyph: '\u{E774}', emoji: "🌐" };
   pub const COLOR: Icon = Icon { glyph: '\u{E790}', emoji: "🎨" };
   pub const EQUALIZER: Icon = Icon { glyph: '\u{E9E9}', emoji: "📶" };
-  /// Segoe "LineChart": EQ curve with points, distinct from mixer sliders.
-  pub const EQ_CURVE: Icon = Icon { glyph: '\u{E9D5}', emoji: "📈" };
   pub const DELETE: Icon = Icon { glyph: '\u{E74D}', emoji: "🗑" };
   pub const SAVE: Icon = Icon { glyph: '\u{E74E}', emoji: "💾" };
   pub const OPEN: Icon = Icon { glyph: '\u{E838}', emoji: "📂" };
@@ -80,8 +78,8 @@ pub mod icons {
   #[cfg(test)]
   pub const ALL: &[Icon] = &[
     VOLUME, MUTE, HEADPHONES, SPEAKERS, GAME, CHAT, MEDIA, MIC, CHATMIX, LOG, SETTINGS, LOCK, UNLOCK, POWER, CLOSE,
-    INFO, WARNING, ERROR, CHECK, GLOBE, COLOR, EQUALIZER, EQ_CURVE, DELETE, SAVE, OPEN, ADD, COPY, IMPORT, RESET, BACK,
-    FORWARD, DOWN,
+    INFO, WARNING, ERROR, CHECK, GLOBE, COLOR, EQUALIZER, DELETE, SAVE, OPEN, ADD, COPY, IMPORT, RESET, BACK, FORWARD,
+    DOWN,
   ];
 }
 
