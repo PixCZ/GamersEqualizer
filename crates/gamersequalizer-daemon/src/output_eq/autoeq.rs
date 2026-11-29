@@ -1,6 +1,6 @@
-//! AutoEQ (github.com/jaakkopasanen/AutoEq) headphone corrections, fully offline.
-//! The app never downloads anything: the user pastes / imports a `ParametricEQ.txt`, or points
-//! the app at a downloaded copy of the AutoEq repository, which is then indexed and searched.
+//! AutoEQ (github.com/jaakkopasanen/AutoEq) and SquigLink headphone corrections, fully offline.
+//! The app never downloads anything: the user downloads or pastes a `ParametricEQ.txt` (or
+//! SquigLink `filters.txt`), and the app locates and verifies it.
 
 use super::auto_preamp::{evaluate_bands_response, generate_log_frequencies};
 use crate::i18n::{tr, trf};
@@ -8,11 +8,6 @@ use gamersequalizer_common::biquad::MAX_OUT_EQ_BANDS;
 use gamersequalizer_common::profile::{BiquadBand, FilterType};
 use std::path::{Path, PathBuf};
 
-/// AutoEQ result files are named "<Headphone> ParametricEQ.txt".
-const PARAMETRIC_SUFFIX: &str = " ParametricEQ.txt";
-/// The AutoEq tree is ~20k files; deeper is not AutoEq.
-const MAX_SCAN_DEPTH: usize = 8;
-const MAX_RESULTS: usize = 60;
 /// More headphone bands than this leaves little room for the game profile (32 in total).
 const MAX_HEADPHONE_BANDS: usize = 16;
 /// AutoEQ rarely goes beyond this; more usually means a wrong / edited file.
@@ -27,15 +22,6 @@ const MAX_PEEK_FILE_BYTES: u64 = 65_536;
 const PEEK_BUFFER_BYTES: usize = 2048;
 /// Maximum number of newest generic `.txt` files peeked per Downloads scan.
 const MAX_PEEK_CANDIDATES: usize = 16;
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct AutoEqEntry {
-  /// Headphone model ("Sennheiser HD 600").
-  pub name: String,
-  /// Measurement source + form factor ("oratory1990 / over-ear"), several per model.
-  pub source: String,
-  pub path: PathBuf,
-}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParsedEq {
@@ -168,12 +154,10 @@ pub fn check_file(text: &str, file_name: &str) -> (Option<ParsedEq>, Vec<Check>)
 /// What the wizard found in the user's Downloads folder.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DownloadsScan {
-  /// `*ParametricEQ*.txt` files, newest first (downloaded in the last 24 h).
+  /// `*ParametricEQ*.txt` and SquigLink parametric `.txt` files, newest first (last 24 h).
   pub parametric_files: Vec<PathBuf>,
   /// A wrong variant was downloaded (GraphicEQ / FixedBandEQ), newest first.
   pub other_variants: Vec<PathBuf>,
-  /// `AutoEq*.zip` that still needs to be extracted.
-  pub autoeq_zip: Option<PathBuf>,
 }
 
 pub fn downloads_dir() -> Option<PathBuf> {
@@ -201,9 +185,7 @@ pub fn scan_downloads(dir: &Path) -> DownloadsScan {
   let mut scan = DownloadsScan::default();
   let mut peeked = 0usize;
   for (modified, len, path, name) in found {
-    if name.ends_with(".zip") && name.starts_with("autoeq") {
-      scan.autoeq_zip.get_or_insert(path);
-    } else if name.ends_with(".txt") && recent(&modified) {
+    if name.ends_with(".txt") && recent(&modified) {
       if name.contains("parametriceq") {
         scan.parametric_files.push(path);
       } else if name.contains("graphiceq") || name.contains("fixedbandeq") {
@@ -217,48 +199,6 @@ pub fn scan_downloads(dir: &Path) -> DownloadsScan {
     }
   }
   scan
-}
-
-/// Recursively finds `* ParametricEQ.txt` under `dir`. Unreadable folders are skipped.
-pub fn index_folder(dir: &Path) -> Vec<AutoEqEntry> {
-  let mut out = Vec::new();
-  scan(dir, dir, 0, &mut out);
-  out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.source.cmp(&b.source)));
-  out
-}
-
-/// All query words must appear in the name (case-insensitive); the output device name works
-/// well as a query ("Rode NTH-100").
-pub fn search<'a>(entries: &'a [AutoEqEntry], query: &str) -> Vec<&'a AutoEqEntry> {
-  let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
-  entries
-    .iter()
-    .filter(|e| {
-      let name = e.name.to_lowercase();
-      words.iter().all(|w| name.contains(w.as_str()))
-    })
-    .take(MAX_RESULTS)
-    .collect()
-}
-
-/// Likely places of a downloaded AutoEq copy: the configured folder first.
-pub fn candidate_dirs(configured: Option<&Path>) -> Vec<PathBuf> {
-  let mut dirs: Vec<PathBuf> = configured.map(Path::to_path_buf).into_iter().collect();
-  if let Some(app) = std::env::var_os("APPDATA") {
-    dirs.push(PathBuf::from(app).join("GamersEqualizer").join("AutoEq"));
-  }
-  if let Some(home) = std::env::var_os("USERPROFILE") {
-    let downloads = PathBuf::from(home).join("Downloads");
-    for name in ["AutoEq-master", "AutoEq-main", "AutoEq"] {
-      dirs.push(downloads.join(name));
-    }
-  }
-  // Prefer the `results` subfolder of a repository checkout.
-  dirs
-    .into_iter()
-    .map(|d| if d.join("results").is_dir() { d.join("results") } else { d })
-    .filter(|d| d.is_dir())
-    .collect()
 }
 
 // --- private helpers ---------------------------------------------------------------------
@@ -333,37 +273,6 @@ fn first_number(s: &str) -> Option<f32> {
   s.split_whitespace().find_map(|t| t.replace(',', ".").parse::<f32>().ok()).filter(|v| v.is_finite())
 }
 
-fn scan(root: &Path, dir: &Path, depth: usize, out: &mut Vec<AutoEqEntry>) {
-  if depth > MAX_SCAN_DEPTH {
-    return;
-  }
-  let Ok(entries) = std::fs::read_dir(dir) else {
-    return;
-  };
-  for entry in entries.flatten() {
-    let path = entry.path();
-    let Ok(kind) = entry.file_type() else {
-      continue;
-    };
-    if kind.is_dir() {
-      scan(root, &path, depth + 1, out);
-      continue;
-    }
-    let file_name = entry.file_name().to_string_lossy().into_owned();
-    let Some(name) = file_name.strip_suffix(PARAMETRIC_SUFFIX) else {
-      continue;
-    };
-    // results/<source>/<form>/<model>/<model> ParametricEQ.txt -> "<source> / <form>"
-    let source = path
-      .parent()
-      .and_then(Path::parent)
-      .and_then(|p| p.strip_prefix(root).ok())
-      .map(|rel| rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join(" / "))
-      .unwrap_or_default();
-    out.push(AutoEqEntry { name: name.to_string(), source, path });
-  }
-}
-
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -424,17 +333,15 @@ Filter 5: ON XYZ Fc 10 Hz\r\n";
   }
 
   #[test]
-  fn downloads_scan_finds_files_variants_and_zip() {
+  fn downloads_scan_finds_files_and_variants() {
     let dir = std::env::temp_dir().join(format!("ge_downloads_test_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("Sennheiser HD 600 ParametricEQ.txt"), SAMPLE).unwrap();
     std::fs::write(dir.join("Sennheiser HD 600 GraphicEQ.txt"), "GraphicEQ: 20 0").unwrap();
-    std::fs::write(dir.join("AutoEq-master.zip"), "zip").unwrap();
     std::fs::write(dir.join("invoice.txt"), "x").unwrap();
     let scan = scan_downloads(&dir);
     assert_eq!(scan.parametric_files.len(), 1);
     assert_eq!(scan.other_variants.len(), 1);
-    assert!(scan.autoeq_zip.is_some());
     let _ = std::fs::remove_dir_all(&dir);
   }
 
@@ -480,22 +387,5 @@ Filter 3: ON HSC Fc 9500 Hz Gain -1.5 dB\r\n";
     assert!(!scan.parametric_files.contains(&squig_path), "older generic file beyond peek limit is skipped");
 
     let _ = std::fs::remove_dir_all(&dir);
-  }
-
-  #[test]
-  fn indexes_and_searches_a_results_tree() {
-    let root = std::env::temp_dir().join(format!("ge_autoeq_test_{}", std::process::id()));
-    let model = root.join("oratory1990").join("over-ear").join("Sennheiser HD 600");
-    std::fs::create_dir_all(&model).unwrap();
-    std::fs::write(model.join("Sennheiser HD 600 ParametricEQ.txt"), SAMPLE).unwrap();
-    std::fs::write(model.join("Sennheiser HD 600 GraphicEQ.txt"), "x").unwrap();
-
-    let entries = index_folder(&root);
-    assert_eq!(entries.len(), 1);
-    assert_eq!(entries[0].name, "Sennheiser HD 600");
-    assert_eq!(entries[0].source, "oratory1990 / over-ear");
-    assert_eq!(search(&entries, "hd 600").len(), 1);
-    assert!(search(&entries, "hd 650").is_empty());
-    let _ = std::fs::remove_dir_all(&root);
   }
 }

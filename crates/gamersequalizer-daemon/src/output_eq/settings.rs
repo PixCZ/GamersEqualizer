@@ -34,8 +34,6 @@ pub struct OutputEqSettings {
   pub fallback_game_profile: Option<String>,
   /// exe name (lowercase) -> game profile name. Empty name = "not a game, never switch".
   pub bindings: BTreeMap<String, String>,
-  /// Folder with the AutoEQ database (the `results` folder of the AutoEq repository).
-  pub autoeq_dir: Option<PathBuf>,
   /// Preamp from the average level (profiles sound equally loud) instead of the highest
   /// boost (never clips, but strong profiles sound quieter).
   pub loudness_match: bool,
@@ -72,7 +70,6 @@ impl Default for OutputEqSettings {
       detect_genres: true,
       fallback_game_profile: None,
       bindings: BTreeMap::new(),
-      autoeq_dir: None,
       loudness_match: true,
       chat_enabled: true,
       chat_profile: None,

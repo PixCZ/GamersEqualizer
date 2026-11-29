@@ -8,16 +8,15 @@ use super::eq_editor::{band_editor, response_plot};
 use super::state::{AppState, OutputLayer};
 use super::theme::{self, Severity, icons};
 use crate::i18n::{tr, trf};
-use crate::output_eq::autoeq::{self, AutoEqEntry, Check, CheckLevel, DownloadsScan, ParsedEq};
+use crate::output_eq::autoeq::{self, Check, CheckLevel, DownloadsScan, ParsedEq};
 use crate::win_audio::apo_install::{self, ApoStatus, Flow};
 use crate::win_audio::{WinAudioSystem, shell};
 use egui::{Color32, Ui};
 use gamersequalizer_common::biquad::MAX_LAYER_EQ_BANDS;
 use gamersequalizer_common::profile::{ParametricProfile, VadType};
 use gamersequalizer_common::shm::ShmHeader;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::Ordering;
-use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 mod autoeq_wizard;
@@ -31,42 +30,29 @@ const DEFAULT_STRENGTH_PERMILLE: u32 = 500;
 /// Slider width of the settings cards, as on the Microphone and Sidetone pages.
 const SLIDER_WIDTH: f32 = 280.0;
 
-/// UI-only state of the tab (not persisted, except the AutoEQ folder in the settings).
+/// UI-only state of the tab (not persisted).
 #[derive(Default)]
 pub struct HeadphonesUi {
   pub filter: String,
   wizard_open: Option<bool>,
   step: Step,
-  /// Step to return to from Review.
-  review_back: Step,
+  guide_site: GuideSite,
   candidate: Option<Candidate>,
   downloads: DownloadsScan,
   downloads_checked: Option<Instant>,
-  /// First existing AutoEQ folder (`autoeq::candidate_dirs`), re-checked with the downloads:
-  /// each check is several `is_dir` calls, and a configured network folder that is offline
-  /// froze the UI for seconds when it ran every frame.
-  autoeq_found: Option<PathBuf>,
-  /// Search results for the query they were computed for (cleared when the index changes).
-  search_hits: Option<(String, Vec<AutoEqEntry>)>,
-  folder_text: String,
-  query: String,
-  entries: Vec<AutoEqEntry>,
-  scanning: Option<Receiver<(PathBuf, Vec<AutoEqEntry>)>>,
   paste_text: String,
   paste_name: String,
-  message: Option<String>,
   saved_name: Option<String>,
-  query_seeded_for: Option<String>,
   apo: Option<(apo_install::ApoCheck, Instant)>,
-  initialized: bool,
 }
 
 impl HeadphonesUi {
   /// Show the "add headphones" wizard from its first step.
   pub fn open_wizard(&mut self) {
     self.wizard_open = Some(true);
-    self.step = Step::Choose;
+    self.step = Step::Import;
     self.candidate = None;
+    self.downloads_checked = None;
   }
 
   /// Re-read output APO status on the next frame (after switching outputs or installing).
@@ -83,7 +69,6 @@ pub fn render_tab_headphones(ui: &mut Ui, state: &mut AppState, win_audio: &mut 
     .find(|e| Some(&e.id) == device_id.as_ref())
     .map(|e| e.name.clone())
     .unwrap_or_else(|| tr("Default output").to_string());
-  init_ui(state, &device_name);
 
   theme::page_header(
     ui,

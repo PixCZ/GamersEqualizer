@@ -95,10 +95,10 @@ fn render_game_tab(ui: &mut Ui, state: &mut AppState) {
     if state.output_eq.game_profile().is_some() {
       ui.add_space(4.0);
       volume_row(ui, state, OutputLayer::Game, None);
-      ui.add_space(4.0);
-      game_intensity_row(ui, state);
-      ui.add_space(4.0);
     }
+    ui.add_space(4.0);
+    game_intensity_row(ui, state);
+    ui.add_space(4.0);
     let r = &state.output_eq.result;
     let (hp_curve, combined) = (r.layer_a_curve.gains_db.clone(), r.combined_curve.gains_db.clone());
     let height = super::eq_editor::plot_height(ui, 0.32, 170.0, 420.0);
@@ -150,8 +150,19 @@ fn render_game_tab(ui: &mut Ui, state: &mut AppState) {
 
 /// Per-game-profile preset strength slider (0..150 %) + quick presets.
 /// While dragging, applies in memory only; saves to disk on mouse release or quick button click.
+/// Without a game profile it stays visible but disabled, so the feature is discoverable.
 fn game_intensity_row(ui: &mut Ui, state: &mut AppState) {
   let Some(profile_name) = state.output_eq.game_profile_name().map(str::to_string) else {
+    ui.add_enabled_ui(false, |ui| {
+      ui.horizontal_wrapped(|ui| {
+        ui.label(tr("Preset strength"));
+        let mut pct = 100.0;
+        theme::slider(ui, egui::Slider::new(&mut pct, 0.0..=150.0).suffix(" %").max_decimals(0));
+      });
+    });
+    ui.label(theme::caption(tr(
+      "No game is running, so there is no game profile to adjust. Start a game that has a profile, or choose a game profile above to use when no game is detected.",
+    )));
     return;
   };
   let mut pct = (state.output_eq.settings.game_intensity(&profile_name) * 100.0).round();

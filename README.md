@@ -63,7 +63,8 @@ firmware). Keep the maker's app for that.
 
 - A parametric EQ with draggable filters on a live frequency-response graph.
 - Headphone correction stacks on top of game, chat and media profiles instead of replacing them.
-- Import headphone profiles from [AutoEQ](https://github.com/jaakkopasanen/AutoEq), or share your own
+- Import headphone profiles from [AutoEQ](https://github.com/jaakkopasanen/AutoEq) or
+  [SquigLink](https://squig.link), or share your own
   as text.
 - Game profiles switch on their own when a known game starts.
 - A game without its own profile gets a genre profile (shooter, competitive, MOBA / strategy, open
