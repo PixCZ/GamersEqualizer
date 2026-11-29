@@ -464,7 +464,8 @@ fn show(anchor: RECT, dark: bool) -> Result<(), String> {
   let scale = dpi as f32 / 96.0;
   let margin = (EDGE_MARGIN as f32 * scale).round() as i32;
   let apps = rows.iter().filter(|r| matches!(r.target, Target::App(_))).count();
-  let channels = rows.iter().filter(|r| matches!(r.target, Target::Channel(_))).count();
+  let channels = rows.iter().filter(|r| matches!(r.target, Target::Channel(c) if !c.is_mix_or_eq())).count();
+  let effects = rows.iter().filter(|r| matches!(r.target, Target::Channel(c) if c.is_mix_or_eq())).count();
   let device = rows.first().is_some_and(|r| matches!(r.target, Target::Device(_)));
   let open_top = taskbar_edge(&anchor, &work, &monitor) == Edge::Top;
   // A new layout while the list is open (an app came or went) keeps it open where it was.
@@ -474,6 +475,7 @@ fn show(anchor: RECT, dark: bool) -> Result<(), String> {
   let (notice, issues) = load_notice();
   let other_fix = notice.as_ref().is_some_and(|n| n.other.is_some());
   let layout = Layout::new(scale, device, channels, apps, open_top, max_h)
+    .with_effects(effects, max_h)
     .with_issues(issues, other_fix, max_h)
     .with_list(outputs.len(), list_first.unwrap_or(0));
   let (w, h) = (layout.width(), layout.height());
@@ -687,6 +689,11 @@ impl MixChannel {
   /// Balance and strength have nothing to mute: their icon is no button.
   pub(crate) fn mutes(self) -> bool {
     !matches!(self, Self::Balance | Self::DuckStrength)
+  }
+
+  /// Shown in the separate "Mix & EQ" group instead of the per-channel volumes group.
+  pub(crate) fn is_mix_or_eq(self) -> bool {
+    matches!(self, Self::Balance | Self::DuckStrength | Self::GameEq)
   }
 
   /// The window mixer's icon and color for it.
@@ -1624,7 +1631,10 @@ mod tests {
     ] {
       let notice = notice(issues.get(..shown).unwrap());
       let other = notice.as_ref().is_some_and(|n| n.other.is_some());
-      let layout = Layout::new(1.5, true, 5, 4, false, 10_000).with_issues(shown, other, 10_000).with_list(choices, 0);
+      let layout = Layout::new(1.5, true, 4, 4, false, 10_000)
+        .with_effects(1, 10_000)
+        .with_issues(shown, other, 10_000)
+        .with_list(choices, 0);
       let tip = match shown {
         0 => Hit::Mute(7),
         1 => Hit::Fix,

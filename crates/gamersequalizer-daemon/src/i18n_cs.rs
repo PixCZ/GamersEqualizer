@@ -1419,6 +1419,10 @@ pub static CS: &[(&str, &str)] = &[
   ("C:\\Users\\...\\Downloads\\AutoEq-master", "C:\\Users\\...\\Downloads\\AutoEq-master"),
   ("Preset strength", "Síla presetu"),
   (
+    "No game is running, so there is no game profile to adjust. Start a game that has a profile, or choose a game profile above to use when no game is detected.",
+    "Neběží žádná hra, takže není co upravovat. Spusť hru, která má profil, nebo nahoře vyber herní profil, který se použije, když žádná hra neběží.",
+  ),
+  (
     "Scales this game profile's boosts and cuts without changing the saved preset file, remembered per game. 0 % = flat, 100 % = original preset, up to 150 % = stronger.",
     "Škáluje zesílení a útlumy tohoto herního profilu bez úpravy uloženého souboru, pamatuje se pro každou hru zvlášť. 0 % = rovně, 100 % = původní preset, až 150 % = silnější.",
   ),
@@ -1427,4 +1431,5 @@ pub static CS: &[(&str, &str)] = &[
   ("Strong (130 %)", "Silný (130 %)"),
   ("Game profile at {} % — dots show the unscaled preset.", "Herní profil na {} % — body ukazují neškálovaný preset."),
   ("Game EQ: {}", "Herní EQ: {}"),
+  ("Gaming", "Hraní"),
 ];
