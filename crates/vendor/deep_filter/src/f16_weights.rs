@@ -71,6 +71,8 @@ fn convert_with_min_rows(model: &mut TypedModel, min_rows: usize) -> TractResult
     Ok(saved)
 }
 
+/// Mirrors `tract_linalg::isa::native()` so `TRACT_CPU_ISA=-avx512f` benchmarks switch both
+/// tract's x86_64 matmul kernels and the `min_rows` guard to AVX2 together.
 fn tract_uses_avx512() -> bool {
     #[cfg(target_arch = "x86_64")]
     {

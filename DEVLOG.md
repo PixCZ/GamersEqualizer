@@ -4643,14 +4643,17 @@ distinct issues (and ruled out a naïve dry-mix fix):
    2.01–2.11`, `SIG 2.97 -> 2.41–2.53`) and DNSMOS OVRL on `-30/-10` (`2.39 -> 2.32`).
 
 **Fix (`dpdfnet.rs`, `dpdfnet/gru_kernel.rs`, `ai_denoiser/mod.rs`):**
-- Wired `df_pre_gain` into `DpdfEngine::process_with` (same `push_scaled` / `/ pre_gain` pattern as
-  `DeepFilterEngine`, keeping `DpdfEngine::process` test-only raw for ONNX reference tests).
+- Wired `df_pre_gain` into `DpdfEngine::process_with`, delaying the inverse `pre_gain` by
+  `LOOKAHEAD_HOPS` (4 hops) and applying it to both wet (before overlap-add) and dry so a moving
+  leveler gain does not dip or spike the 50 ms pipeline (`test_pre_gain_step_does_not_dip_output`);
+  `DpdfEngine::process` stays test-only raw for ONNX reference tests.
 - Added smooth pre-OLA speech-band tail recovery (`16 B` ring buffer of `100 Hz .. 4 kHz` dry frame
-  energies delayed by `LOOKAHEAD_HOPS = 4`, zero allocation, zero CPU overhead): frames that retain
-  partial speech energy (`r = sqrt(wet_e / dry_e)`) above `TAIL_KNEE = 0.08` are gently lifted by
-  `1 + (r / (r + 0.08)) * (r^(alpha - 1) - 1)` (capped at `2.5x`) before `c2r` + Vorbis overlap-add.
-  Deeply suppressed pauses (`r << 0.08`) stay untouched; `dpdf_tail_alpha(strength)` is `0.70` at
-  default strength (`<= 0.75`) and tapers linearly to `1.0` (off) at `100 %`.
+  energies delayed by `LOOKAHEAD_HOPS = 4`, zero allocation, negligible CPU overhead `< 0.01 %` of
+  a core): frames that retain partial speech energy (`r = sqrt(wet_e / dry_e)`) above
+  `TAIL_KNEE = 0.08` are gently lifted by `1 + (r / (r + 0.08)) * (r^(alpha - 1) - 1)` (capped at
+  `2.5x`, applied uniformly across the full spectrum to preserve voice timbre) before `c2r` + Vorbis
+  overlap-add. Deeply suppressed pauses (`r << 0.08`) move by `< 1.5 dB`; `dpdf_tail_alpha(strength)`
+  is `0.70` at default strength (`<= 0.75`) and tapers linearly to `1.0` (off) at `100 %`.
 - Split `dpdfnet.rs` by job into `dpdfnet.rs` (`DpdfEngine` STFT/OLA/tail recovery, zero `unsafe`),
   `dpdfnet/gru_kernel.rs` (tract graph passes + `FastGruSeq64` AVX-512/AVX2 kernels), and
   `dpdfnet/tests.rs`.

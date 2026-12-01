@@ -69,7 +69,10 @@ impl DspWatch {
     let active = DenoiseModel::from_u32(h.denoise_model_active.load(Ordering::Relaxed));
     if self.active != Some(active) {
       self.active = Some(active);
-      info!("[Denoise] running: {active:?} (adds {:.0} ms latency)", AiVoiceIsolator::latency_ms(active));
+      info!(
+        "[Denoise] running: {active:?} (adds {:.0} ms latency on 10 ms blocks)",
+        AiVoiceIsolator::latency_ms(active)
+      );
     }
     let limit = DenoiseLimit::from_u32(h.denoise_limit.load(Ordering::Relaxed));
     let selected = DenoiseModel::from_u32(h.denoise_model.load(Ordering::Relaxed));

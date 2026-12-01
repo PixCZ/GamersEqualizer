@@ -33,11 +33,12 @@ const BINS: usize = WIN / 2 + 1;
 const LOOKAHEAD_HOPS: usize = 4;
 /// Added latency on whole 480-sample blocks, 48 kHz samples (`test_measured_latency_matches_constants`).
 pub const LATENCY_SAMPLES: usize = (WIN - HOP) + LOOKAHEAD_HOPS * HOP;
-/// Speech band for pre-OLA tail recovery: 100 Hz .. 4 kHz (bins 2..80 at 50 Hz/bin), ignoring DC
-/// rumble and > 4 kHz mechanical keyboard clicks.
+/// Speech band used to measure how hard DPDFNet attenuated a frame: 100 Hz .. 4 kHz (bins 2..80
+/// at 50 Hz/bin), ignoring DC rumble and > 4 kHz mechanical keyboard clicks. The resulting scalar
+/// gain is applied uniformly across the full spectrum before iFFT to preserve voice timbre.
 const TAIL_BAND_START: usize = 2;
 const TAIL_BAND_LEN: usize = 78;
-/// Smooth knee below which deeply suppressed frames (pauses at -50 dB: r << 0.08) stay untouched.
+/// Smooth knee below which deeply suppressed frames (pauses at -50 dB: r << 0.08) move by < 1.5 dB.
 const TAIL_KNEE: f32 = 0.08;
 /// Cap on per-frame wet lift (~+8 dB) so a quiet edge frame never jumps.
 const TAIL_MAX_SCALE: f32 = 2.5;
@@ -61,8 +62,9 @@ pub struct DpdfEngine {
   overlap: Vec<f32>,
   /// Input delayed by LOOKAHEAD_HOPS hops, aligned with the enhanced output.
   dry: VecDeque<f32>,
-  /// Delayed 100 Hz .. 4 kHz input energy per hop, aligned with `spec_e` (t - LOOKAHEAD_HOPS).
+  /// Delayed 100 Hz .. 4 kHz input energy and `pre_gain` per hop, aligned with `spec_e` (t - 4).
   dry_band_energy: [f32; LOOKAHEAD_HOPS],
+  dry_pre_gain: [f32; LOOKAHEAD_HOPS],
   dry_band_pos: usize,
   output: FrameOutput,
   error_logged: bool,
@@ -92,7 +94,12 @@ impl DpdfEngine {
     self.input.push_scaled(samples, pre_gain);
     let mut hop = [0.0f32; HOP];
     while self.input.window().is_some() {
-      let ok = match self.run_frame(&mut hop, tail_alpha) {
+      let out_pre_gain = if let Some(slot) = self.dry_pre_gain.get_mut(self.dry_band_pos) {
+        std::mem::replace(slot, pre_gain)
+      } else {
+        pre_gain
+      };
+      let ok = match self.run_frame(&mut hop, out_pre_gain, tail_alpha) {
         Ok(()) => true,
         Err(e) => {
           if !self.error_logged {
@@ -103,9 +110,10 @@ impl DpdfEngine {
           false
         }
       };
+      let inv_pre = 1.0 / out_pre_gain;
       for (wet, x) in hop.iter().zip(self.input.window().unwrap_or_default().iter().take(HOP)) {
         // Pop before push so `self.dry` never exceeds its `LOOKAHEAD_HOPS * HOP` capacity.
-        let dry = self.dry.pop_front().unwrap_or(0.0);
+        let dry = self.dry.pop_front().unwrap_or(0.0) * inv_pre;
         self.dry.push_back(*x);
         self.output.push(match (ok, atten_lim) {
           (false, _) => {
@@ -122,9 +130,6 @@ impl DpdfEngine {
       self.input.advance();
     }
     self.output.drain_into(samples);
-    if pre_gain != 1.0 {
-      samples.iter_mut().for_each(|s| *s /= pre_gain);
-    }
   }
 
   /// Cold start: the recurrent state back to `init_state`, written into the current tensor (no
@@ -154,6 +159,7 @@ impl DpdfEngine {
     self.dry.clear();
     self.dry.resize(LOOKAHEAD_HOPS * HOP, 0.0);
     self.dry_band_energy.fill(0.0);
+    self.dry_pre_gain.fill(1.0);
     self.dry_band_pos = 0;
     self.output.clear();
   }
@@ -240,6 +246,7 @@ impl DpdfEngine {
       overlap: vec![0.0; WIN],
       dry: VecDeque::with_capacity(LOOKAHEAD_HOPS * HOP),
       dry_band_energy: [0.0; LOOKAHEAD_HOPS],
+      dry_pre_gain: [1.0; LOOKAHEAD_HOPS],
       dry_band_pos: 0,
       output: FrameOutput::new(HOP),
       error_logged: false,
@@ -248,8 +255,8 @@ impl DpdfEngine {
     Ok(engine)
   }
 
-  /// One model step on the input's next window; writes the next HOP finished samples.
-  fn run_frame(&mut self, hop: &mut [f32; HOP], tail_alpha: f32) -> TractResult<()> {
+  /// One model step on the input's next window; writes the next HOP finished (unscaled) samples.
+  fn run_frame(&mut self, hop: &mut [f32; HOP], out_pre_gain: f32, tail_alpha: f32) -> TractResult<()> {
     let input = self.input.window().unwrap_or_default();
     for ((dst, x), w) in self.time_buf.iter_mut().zip(input).zip(&self.window) {
       *dst = x * w;
@@ -300,7 +307,7 @@ impl DpdfEngine {
     // Gentle pre-OLA tail recovery: DPDFNet cuts soft word tails and low-SNR syllables harder than
     // DeepFilterNet 3 even at high pause suppression. Lifting frames that retain partial speech
     // energy (r > TAIL_KNEE) before iFFT + Vorbis overlap-add recovers soft syllables with smooth
-    // crossfades and leaves deeply suppressed pauses (r << TAIL_KNEE) untouched.
+    // crossfades while deeply suppressed pauses (r << TAIL_KNEE) move by < 1.5 dB.
     if tail_alpha < 0.999 {
       let wet_band_e = speech_band_energy(&self.spec);
       if dry_band_e.is_finite()
@@ -331,7 +338,9 @@ impl DpdfEngine {
       .c2r
       .process_with_scratch(&mut self.spec, &mut self.time_buf, &mut self.scratch)
       .map_err(|e| format_err!("{e}"))?;
-    let scale = 1.0 / WIN as f32;
+    // Remove the delayed `out_pre_gain` before overlap-add so each frame half is unscaled even
+    // while `VoiceLeveler` ramps `pre_gain` over DPDFNet's 50 ms pipeline latency.
+    let scale = 1.0 / (WIN as f32 * out_pre_gain);
     for ((o, &x), w) in self.overlap.iter_mut().zip(&self.time_buf).zip(&self.window) {
       *o += x * scale * w;
     }

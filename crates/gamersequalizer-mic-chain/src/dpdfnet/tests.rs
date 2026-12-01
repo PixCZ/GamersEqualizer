@@ -100,6 +100,40 @@ fn test_non_finite_input_does_not_poison_tail_recovery() {
   assert!(peak < 0.2, "spurious boost after Inf input: peak {peak}");
 }
 
+/// Stepping `pre_gain` mid-stream (+12 dB) must not dip the buffered 40 ms of speech already
+/// inside DPDFNet's lookahead pipeline (removing the delayed `out_pre_gain` before OLA keeps wet
+/// and dry aligned to the frame that entered 4 hops earlier).
+#[test]
+fn test_pre_gain_step_does_not_dip_output() {
+  let mut reader =
+    hound::WavReader::open(concat!(env!("CARGO_MANIFEST_DIR"), "/../../test_data/denoise/speech_clean.wav")).unwrap();
+  let speech: Vec<f32> = reader.samples::<i16>().take(2 * 48_000).map(|s| s.unwrap() as f32 / 32768.0 * 0.1).collect();
+
+  let run = |step_at: Option<usize>| {
+    let mut engine = DpdfEngine::try_load(true).unwrap();
+    let mut out = speech.clone();
+    for (idx, block) in out.chunks_mut(HOP).enumerate() {
+      let pg = if step_at.is_some_and(|s| idx >= s) { 4.0 } else { 1.0 };
+      engine.process_with(block, Some(0.005), pg, 0.70);
+    }
+    out
+  };
+  let step_block = 80; // 0.80 s, inside active speech
+  let steady = run(None);
+  let stepped = run(Some(step_block));
+  let rms = |s: &[f32]| (s.iter().map(|x| x * x).sum::<f32>() / s.len().max(1) as f32).sqrt();
+  // During the 4 lookahead hops right after the step, the output comes from pre-step frames:
+  // without delayed pre-gain removal those 4 hops dipped by -12 dB (4x).
+  for b in step_block..step_block + LOOKAHEAD_HOPS {
+    let r = b * HOP..(b + 1) * HOP;
+    let ref_rms = rms(&steady[r.clone()]);
+    if ref_rms > 1e-4 {
+      let diff_db = 20.0 * (rms(&stepped[r]) / ref_rms).log10();
+      assert!(diff_db.abs() < 2.0, "block {b}: output drifted {diff_db:+.1} dB during pre_gain step");
+    }
+  }
+}
+
 /// Op-level CPU profiler for `dpdfnet2_48khz_hr.onnx` (stock vs optimized, f32 vs f16 weights),
 /// modeled after `deep_filter::tract::tests::f16_weights_op_profile_report`.
 /// Run: `cargo test -p gamersequalizer-mic-chain --release op_profile_report -- --ignored --nocapture`
