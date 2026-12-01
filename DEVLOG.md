@@ -4680,5 +4680,9 @@ DPDFNet `gate auto` (`8.2 %`) vs `auto + la` (`8.0 %`) keeps the same `0.2 %` `o
 so Task B's `10 ms` lookahead still stands. Task E (`Sleep` / `Takeover` simplification for DFN3) was
 cancelled.
 
-Not checked yet: live listening of tuned DPDFNet inside `audiodg.exe` on a real microphone (before
-merging to `main`; updated offline takes are in `test_data/private/out/DpdfNet_{nogate,gate}.wav`).
+Live check in `audiodg.exe` on a real microphone (2026-12-01, with `3b868e1`, word-onset protection
+off): measured latency `59.0 ms` = AEC `9.0` + DPDFNet `50.0` (DFN3 `39.0`, RNNoise `19.0`), stages
+match to `0.0 ms`; 9 live model switches without a failure; 0 stalled calls, jitter peak `0.5 ms`, mic
+chain `6.5-7.6 %` of a core in the DPDFNet minutes; pre-gain moved `+10 -> +17 dB` on quiet speech
+and whispers and sounded right by ear. Short run (~60 s of DPDFNet); with protection on (`69 ms`)
+not measured live.
