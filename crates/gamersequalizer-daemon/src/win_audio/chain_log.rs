@@ -253,7 +253,7 @@ impl ChainLog {
     Some(format!(
       "{:.0} s: mic {} dBFS, out {} dBFS, ref {} dBFS, ERLE {:.1} dB, echo {} (AEC fallback echo {} dB, \
        AEC mic gain {} dB), voice {voice} of {blocks} blocks, \
-       prob max in {:.2} out {:.2} Silero {:.2}, gate min {} dB floor {} dB, DF pre-gain {} dB, rescue {} blocks, quiet {} ms, \
+       prob max in {:.2} out {:.2} Silero {:.2}, gate min {} dB floor {} dB, pre-gain {} dB, rescue {} blocks, quiet {} ms, \
        leveler gain {} dB level {} dBFS speech {} ms, input gain {} dB, limiter min {} dB, \
        Windows mic volume {} (default device {}), automatic level {}, clips {}, load avg {:.1} % peak {:.1} %, \
        latency {}",

@@ -4497,3 +4497,192 @@ Game channel plays. Dragging applies in memory; the file is written on release.
 
 Not measured: the CPU saving of these four (no `cpu-stats` run before / after), and the click on a
 profile switch was checked by a unit test on the filter state, not by ear.
+
+## Milestone 76: Lazy `FrameOutput` (-10 ms latency across all mic denoisers) (2026-12-01)
+
+Branch `perf/mic-latency-and-dsp`, Task A of `docs/mic-latency-and-simplification-spec.md`. No
+shared-memory layout change.
+
+**Cause.** `EchoCanceller3` already runs with zero extra FIFO lag on whole 480-sample (10 ms)
+blocks — what `audiodg.exe` feeds at 48 kHz — and enables its 10 ms buffer only once an unaligned
+block arrives. All three mic denoisers (`rnnoise.rs`, `deepfilter.rs`, `dpdfnet.rs`) used
+`FrameOutput` (`frame_fifo.rs`), which unconditionally pre-filled 480 zeros (+10 ms dead latency).
+
+**Fix.** Made `FrameOutput` lazy (`begin_block` / `prime`, zero-allocation on the real-time path):
+whole multiples of `hop` (480) add 0 extra samples; the first unaligned block (`441`, `96`, `144`)
+switches once to +1 primed hop until `clear` / `flush` / `reset`. `AiVoiceIsolator` tracks
+`buffered` across engines so `Takeover`, `ClickRescue`, `mute_left` (incremented by `FRAME_SIZE` if
+priming lands ahead of stale post-flush output), `output_lead_samples()`, `VoiceLeveler`, and
+`LatencyMeter` all stay phase-aligned. Updated `RNNOISE_LATENCY_SAMPLES` (480 = 10 ms),
+`DF_LATENCY_SAMPLES` (1440 = 30 ms), and `dpdfnet::LATENCY_SAMPLES` (2400 = 50 ms); UI pills and
+logs derive from `AiVoiceIsolator::latency_ms` / `lookahead_ms` and SHM telemetry.
+
+**RNNoise lookahead adjustment.** Dropping RNNoise from 20 to 10 ms moved its total lead with
+"Protect word onsets" (`15 ms` lookahead) from 35 ms to 25 ms, below Silero VAD's 32 ms chunk size:
+soft syllables lost on `-45 dBFS` rose `0.3 -> 0.9 %` (`private_report`), and `lookahead_sweep`
+confirmed the cliff sits right at 32 ms (`15 ms` and `20 ms` both scored `0.5 / 0.9 / 1.0 %`).
+Raised `RNNOISE_LOOKAHEAD_SAMPLES` from `15 ms` to `25 ms`, keeping total latency with lookahead at
+35 ms (3 ms ahead of Silero, zero voice regression) while delivering the full `-10 ms` (`20 -> 10 ms`)
+whenever lookahead or the gate is off.
+
+| Model (480-sample blocks) | Model latency | With lookahead | `private_report` auto+la (-20 / -45 / -30 dBFS)           | `near_pause_report` (pauses / >6 / >15 / tails) |
+| ------------------------- | ------------- | -------------- | --------------------------------------------------------- | ----------------------------------------------- |
+| RNNoise                   | 20 -> 10 ms   | 35 -> 35 ms    | `0.2/0.0 [14.0]` \| `0.2/0.0 [13.6]` \| `0.9/0.0 [12.1]`  | `12.1 dB / 2.7 / 0.5 / 1.0 %`                   |
+| DeepFilterNet 3           | 40 -> 30 ms   | 55 -> 45 ms    | `0.9/0.4 [27.2]` \| `2.4/1.4 [20.0]` \| `5.2/1.4 [21.3]`  | `21.3 dB / 7.9 / 3.4 / 21.6 %`                  |
+| DPDFNet                   | 60 -> 50 ms   | 70 -> 60 ms    | `2.1/0.0 [50.3]` \| `3.0/0.0 [53.4]` \| `11.3/0.4 [48.4]` | `48.4 dB / 11.5 / 6.2 / 71.7 %`                 |
+
+Unaligned blocks (`441 / 96 / 144`) stay deterministic at `20 / 40 / 60 ms`
+(`test_measured_latency_matches_constants`). `LatencyMeter` (`test_measures_the_real_chain`,
+`test_measures_after_the_model_slept` with AEC3 + lookahead) matches stages to 0.0 ms: RNNoise
+44.0 ms, DFN3 54.0 ms, DPDFNet 69.0 ms. `whisper_gate_report` (2 % whisper under closed gate,
+100 % keys), `click_report`, `leveler_report` (`+7.1 / +7.1 / +7.4 dB` at 84 s), `scenario_report`,
+and `chain_report` show no voice regression.
+
+Live verification on a real mic in `audiodg.exe` (2026-12-01): measured end-to-end latency
+`39.0 ms` matched stages to `0.0 ms` (AEC3 + DFN3 `30 ms` on 480-sample blocks). An apparent
+level ramp on a first Sound Recorder take traced to a real `~16 dB` input difference (`-46 dBFS`
+in Default mode vs `-30.3 dBFS` in Communications mode), which `VoiceLeveler` tracked as designed.
+
+### Task B: Gate lookahead sweep after lazy `FrameOutput` — dropped reduction, kept `25 / 15 / 10 ms` (2026-12-01)
+
+Checked Task B of `docs/mic-latency-and-simplification-spec.md`: after cutting 10 ms of model
+latency in Task A (RNNoise `10 ms`, DFN3 `30 ms`, DPDFNet `50 ms`), swept gate lookahead across
+all five private evaluation datasets (`private_report` mixes, `near_pause_report`,
+`whisper_gate_report`, `scenario_report` including onset frames after >= 200 ms pauses, and
+`keyboard_call_report`).
+
+| Model (base)      | Lookahead (total) | `private` soft/loud (-20 / -45 / -30 dBFS) | `near_pause` (>6 / >15 / tails) | `whisper` Silero (wh / qwh / w+t / qv2 / alt) | `scenario` closed (all / onset) |
+| ----------------- | ----------------- | ------------------------------------------ | ------------------------------- | --------------------------------------------- | ------------------------------- |
+| DFN3 (`30 ms`)    | `0 ms` (`30 ms`)  | `1.2/0.4` \| `3.3/1.4` \| `5.7/1.4`        | `8.3 / 3.7 / 22.2 %`            | `2 / 6 / 4 / 7 / 43 %`                        | `7.72 % (391)` / `9.28 % (27)`  |
+| DFN3 (`30 ms`)    | `5 ms` (`35 ms`)  | `0.9/0.4` \| `2.8/1.4` \| `5.4/1.4`        | `8.2 / 3.5 / 21.6 %`            | `2 / 5 / 4 / 7 / 42 %`                        | `7.64 % (387)` / `8.93 % (26)`  |
+| DFN3 (`30 ms`)    | `10 ms` (`40 ms`) | `0.9/0.4` \| `2.8/1.4` \| `5.4/1.4`        | `8.1 / 3.5 / 21.6 %`            | `2 / 5 / 4 / 7 / 42 %`                        | `7.64 % (387)` / `8.93 % (26)`  |
+| DFN3 (`30 ms`)    | `15 ms` (`45 ms`) | `0.9/0.4` \| `2.4/1.4` \| `5.2/1.4`        | `7.9 / 3.4 / 21.6 %`            | `2 / 5 / 3 / 7 / 42 %`                        | `7.62 % (386)` / `8.59 % (25)`  |
+| DPDFNet (`50 ms`) | `0 ms` (`50 ms`)  | `2.1/0.0` \| `3.0/0.0` \| `11.5/0.4`       | `11.5 / 6.3 / 71.7 %`           | `2 / 5 / 3 / 7 / 42 %`                        | `6.77 % (343)` / `9.62 % (28)`  |
+| DPDFNet (`50 ms`) | `5 ms` (`55 ms`)  | `2.1/0.0` \| `3.0/0.0` \| `11.5/0.4`       | `11.5 / 6.3 / 71.7 %`           | `2 / 5 / 3 / 6 / 41 %`                        | `6.67 % (338)` / `9.28 % (27)`  |
+| DPDFNet (`50 ms`) | `10 ms` (`60 ms`) | `2.1/0.0` \| `3.0/0.0` \| `11.3/0.4`       | `11.5 / 6.2 / 71.7 %`           | `2 / 5 / 3 / 6 / 41 %`                        | `6.65 % (337)` / `8.93 % (26)`  |
+| RNNoise (`10 ms`) | `15 ms` (`25 ms`) | `0.5/0.0` \| `0.9/0.0` \| `1.0/0.0`        | `3.0 / 0.6 / 1.0 %`             | `2 / 6 / 4 / 8 / 51 %`                        | `0.02 % (1)` / `0.34 % (1)`     |
+| RNNoise (`10 ms`) | `20 ms` (`30 ms`) | `0.5/0.0` \| `0.9/0.0` \| `1.0/0.0`        | `2.9 / 0.6 / 1.0 %`             | `2 / 6 / 4 / 7 / 51 %`                        | `0.02 % (1)` / `0.34 % (1)`     |
+| RNNoise (`10 ms`) | `25 ms` (`35 ms`) | `0.2/0.0` \| `0.2/0.0` \| `0.9/0.0`        | `2.7 / 0.5 / 1.0 %`             | `2 / 5 / 4 / 7 / 50 %`                        | `0.02 % (1)` / `0.34 % (1)`     |
+
+`keyboard_call_report` was flat across lookahead values (`DFN3 1.5 %`, `DPDFNet 1.4 %`, `RNNoise
+0.0 %`), and keys-only gate opens were unchanged (`DFN3 1.1–1.2 %`, `DPDFNet 0.0 %`, `RNNoise
+0.6 %`).
+
+**Why none of the three was shortened (zero-regression criterion):**
+- **RNNoise (`25 ms` -> `35 ms` total):** `15 ms` and `20 ms` sit below Silero VAD's 32 ms chunk
+  (`25 / 30 ms`), hurting quiet voice (`-45 dBFS`: `0.2 -> 0.9 %`), `near_pause`, and `whisper_gate`.
+- **DeepFilterNet 3 (`15 ms` -> `45 ms` total):** `0 ms` (`30 ms`) drops below Silero's 32 ms
+  window; `5 ms` (`35 ms`) and `10 ms` (`40 ms`) still sit below Silero's worst-case block alignment
+  (`32 + 10 = 42 ms`) and shorten `out_net`'s lead, regressing `-45 dBFS` (`2.4 -> 2.8 %`),
+  `-30/-10` (`5.2 -> 5.4 %`), `near_pause`, `whisper + typing` (`3 -> 4 %`), and `scenario` onsets.
+  `15 ms` (`45 ms` total) matches pre-Task-A's `55 ms` voice retention.
+- **DPDFNet (`10 ms` -> `60 ms` total):** Although `50 ms` clears Silero's window (`-20/0` and
+  `-45/0` stay flat at `0 ms`), `out_net` runs *after* the denoiser and *before* `self.delay`, so
+  its own gate lead on noise-masked speech is strictly `self.delay.len()` (`10 ms` = 1 frame).
+  Cutting to `5 ms` or `0 ms` loses `+0.2 %` soft syllables at `-30/-10`, `+0.1 %` `near_pause`
+  `>15 dB`, `+1–6` closed voice frames (`+1–2` onsets) in `scenario`, and at `0 ms` also `+1 %` on
+  `quiet voice 2` and `alternating` in `whisper_gate`. Users who want `50 ms` can already uncheck
+  "Protect word onsets"; keeping `25 / 15 / 10 ms` also keeps that UI toggle uniform and honest
+  across all three models. Revisit DPDFNet only if Task D changes `out_net`'s behavior enough to
+  eliminate the `0 ms` delta.
+
+### Task C: `in_net` on `rnnoise2::Model::Little` — dropped (2026-12-01)
+
+Checked Task C of `docs/mic-latency-and-simplification-spec.md`: switched `VoiceNet::new_input()`
+from `rnnoise2::Model::Full` to `rnnoise2::Model::Little` and ran the full 11-report suite, unit
+tests, and APO DLL builds (`--profile apo` / `apo-dist`).
+
+| Metric                                                    | `Model::Full` (`0.7 / 0.2`) | `Model::Little` (`0.7 / 0.2`) | `Model::Little` (`0.92 / 0.6`) |
+| --------------------------------------------------------- | --------------------------- | ----------------------------- | ------------------------------ |
+| `in_net` CPU warm / `COLD_CACHE=1` (% of a core)          | `0.53 / 1.17 %`             | `0.35 / 0.73 %`               | —                              |
+| `test_in_net_rarely_fires_on_keys_alone` (ESC-50 keys)    | `< 2 %` (pass)              | `8.9 %` (fail)                | `0.9 %` (pass)                 |
+| `test_gate_shuts_on_typing_without_speech` (DFN3 -20 dB)  | `< 5 %` (pass)              | `38.7 %` (fail)               | `11.3 %` (fail)                |
+| `private_report` keys only -20 dBFS (DFN3 / DPDFNet, +la) | `1.2 / 0.0 %`               | `36.4 / 35.6 %`               | —                              |
+| `private_report` keys only -40 dBFS (DFN3 / DPDFNet, +la) | `0.0 / 0.0 %`               | `14.6 / 14.6 %`               | —                              |
+| `leveler_key_report` `keys.wav` (`in_net` / `0.95 x 6`)   | `0.0 / 0.0 %`               | `13.0 / 0.1 %`                | —                              |
+| `private_report` DFN3 -30/-10 auto+la (soft / loud lost)  | `5.2 / 1.4 %`               | `5.2 / 1.6 %`                 | —                              |
+| `near_pause_report` DFN3 (>6 / >15 / tails lost)          | `7.9 / 3.4 / 21.6 %`        | `8.1 / 3.5 / 22.9 %`          | `8.1 / 3.5 / 22.9 %`           |
+| `whisper_gate_report` quieter whisper without Silero      | `39 %` (DFN3 & DPDFNet)     | `59 %` (DFN3 & DPDFNet)       | —                              |
+| `scenario_report` voice closed (DFN3 / DPDFNet)           | `7.62 / 6.65 %`             | `8.01 / 7.10 %`               | `8.09 / 7.20 %`                |
+| `leveler_report` +0 dB learned < 44 s (DFN3 / DPDFNet)    | `740 / 740 ms`              | `920 / 920 ms`                | —                              |
+| `leveler_report` +0 dB gain at 44 s / 84 s (DFN3)         | `+17.3 / +7.1 dB`           | `+18.5 / +7.3 dB`             | —                              |
+
+`keyboard_call_report` (`1.5 / 1.4 / 0.0 %`), `capture_replay_report` (14 diff windows, pauses
+`-97.3 dBFS`), room silence (`leveler_key_report` `room 0.0 %`, `whisper_gate` `silence 100 %`),
+and most `echo_gate_report` captures stayed flat (one exception: `20261109-163832` DFN3 `voice%`
+rose `21.8 -> 34.5 %`, `gate% 70.0 -> 72.6 %`). Baseline APO DLL size was `53,361,152 B` (`apo`) /
+`53,165,568 B` (`apo-dist`); enabling `little` without splitting `Full` out of `rnnoise2` /
+`sidetone_denoise.rs` grew both by `+1.55 MB` (`54,914,560 / 54,720,000 B`), so realizing the
+`~4.5 MB` blob saving would also require feature-gating `full` in `rnnoise2`.
+
+**Why dropped:** `Model::Little`'s VAD ROC curve is strictly dominated by `Model::Full` on
+keyboard-vs-speech separation. At `0.7 / 0.2` it opens the gate on `35.6–36.4 %` of `-20 dBFS`
+keys (`14.6 %` at `-40 dBFS`) while already losing more speech (`near_pause` DFN3 tails
+`21.6 -> 22.9 %`, `scenario` closed voice `7.62 -> 8.01 %` / `6.65 -> 7.10 %`, `whisper` without
+Silero `39 -> 59 %`, extra pre-44 s leveler drift). Raising thresholds to `0.92 / 0.6` still failed
+`test_gate_shuts_on_typing_without_speech` (`11.3 %` gate open on keys) while pushing `scenario`
+closed voice worse (`8.09 / 7.20 %`). Keeping `Model::Full` with `default-features = false`.
+
+## Milestone 77: DPDFNet retuning after Milestone 74 (`pre_gain` + pre-OLA tail recovery) (2026-12-01)
+
+Branch `perf/mic-latency-and-dsp`, Task D of `docs/mic-latency-and-simplification-spec.md`. No
+shared-memory layout change.
+
+**Diagnosis.** Sweeping DPDFNet post-M74 with both 16 kHz DNSMOS and 48 kHz SIGMOS uncovered two
+distinct issues (and ruled out a naïve dry-mix fix):
+
+1. **Missing `pre_gain` on quiet voices under room noise:** `AiVoiceIsolator` passed `df_pre_gain`
+   only to `DeepFilterEngine`. On `whisper_scenario.wav` attenuated `-12 / -24 dB`, DPDFNet crushed
+   whisper by `-37.5 / -42.7 dB` (`+24 dB` pre-gain recovers `+29.2 / +29.8 dB`, restoring the exact
+   `-12.9 dB` response of `0 dB` input; on clean `-45 dBFS`, `+24 dB` lifts 48 kHz SIGMOS OVRL
+   `3.29 -> 3.60`).
+2. **Why lowering `atten_lim` (dry-mix) was dropped:** Sweeping `atten_lim` down to `26–30 dB`
+   lowered `near_pause` `tails` (`71.7 -> 25.1–39.0 %`) and `-30/-10` soft loss (`11.3 -> 3.1–6.3 %`),
+   but clean `-20 dBFS` tails did not move (`76.7 -> 76.6 %`) — the drop came mostly from raw
+   keyboard noise leaking into tail frames, which dropped 48 kHz SIGMOS on `-20/0` (`OVRL 2.54 ->
+   2.01–2.11`, `SIG 2.97 -> 2.41–2.53`) and DNSMOS OVRL on `-30/-10` (`2.39 -> 2.32`).
+
+**Fix (`dpdfnet.rs`, `dpdfnet/gru_kernel.rs`, `ai_denoiser/mod.rs`):**
+- Wired `df_pre_gain` into `DpdfEngine::process_with`, delaying the inverse `pre_gain` by
+  `LOOKAHEAD_HOPS` (4 hops) and applying it to both wet (before overlap-add) and dry so a moving
+  leveler gain does not dip or spike the 50 ms pipeline (`test_pre_gain_step_does_not_dip_output`);
+  `DpdfEngine::process` stays test-only raw for ONNX reference tests.
+- Added smooth pre-OLA speech-band tail recovery (`16 B` ring buffer of `100 Hz .. 4 kHz` dry frame
+  energies delayed by `LOOKAHEAD_HOPS = 4`, zero allocation, negligible CPU overhead `< 0.01 %` of
+  a core): frames that retain partial speech energy (`r = sqrt(wet_e / dry_e)`) above
+  `TAIL_KNEE = 0.08` are gently lifted by `1 + (r / (r + 0.08)) * (r^(alpha - 1) - 1)` (capped at
+  `2.5x`, applied uniformly across the full spectrum to preserve voice timbre) before `c2r` + Vorbis
+  overlap-add. Deeply suppressed pauses (`r << 0.08`) move by `< 1.5 dB`; `dpdf_tail_alpha(strength)`
+  is `0.70` at default strength (`<= 0.75`) and tapers linearly to `1.0` (off) at `100 %`.
+- Split `dpdfnet.rs` by job into `dpdfnet.rs` (`DpdfEngine` STFT/OLA/tail recovery, zero `unsafe`),
+  `dpdfnet/gru_kernel.rs` (tract graph passes + `FastGruSeq64` AVX-512/AVX2 kernels), and
+  `dpdfnet/tests.rs`.
+
+| Metric (DPDFNet, `strength = 0.75`, `auto + la`) | Baseline (post-M76)             | Task D (`pre_gain` + pre-OLA)   | DFN3 reference (`0.75`)         |
+| ------------------------------------------------ | ------------------------------- | ------------------------------- | ------------------------------- |
+| `private` `-20/0` soft/loud [pause]              | `2.1/0.0 [50.3]`                | `1.6/0.0 [49.7]`                | `0.9/0.4 [27.2]`                |
+| `private` `-45/0` soft/loud [pause]              | `3.0/0.0 [53.4]`                | `2.3/0.0 [52.6]`                | `2.4/1.4 [20.0]`                |
+| `private` `-30/-10` soft/loud [pause]            | `11.3/0.4 [48.4]`               | `8.0/0.0 [48.4]`                | `5.2/1.4 [21.3]`                |
+| DNSMOS OVRL (`-20 / -45 / -30`)                  | `2.63 / 2.68 / 2.39`            | `2.66 / 2.71 / 2.45`            | `2.50 / 2.61 / 2.22`            |
+| DNSMOS SIG (`-20 / -45 / -30`)                   | `2.87 / 3.00 / 2.66`            | `2.92 / 3.05 / 2.72`            | `2.93 / 2.97 / 2.92`            |
+| 48 kHz SIGMOS OVRL (`-20 / -45 / -30`)           | `2.54 / 2.49 / 1.78`            | `2.49 / 2.60 / 1.89`            | `1.51 / 1.78 / 1.58`            |
+| 48 kHz SIGMOS SIG (`-20 / -45 / -30`)            | `2.97 / 3.27 / 2.28`            | `3.05 / 3.40 / 2.35`            | `1.67 / 2.12 / 1.73`            |
+| `near_pause` (pauses / >6 / >15 / tails)         | `48.4 dB / 11.5 / 6.2 / 71.7 %` | `48.4 dB / 8.5 / 4.3 / 61.6 %`  | `21.3 dB / 7.9 / 3.4 / 21.6 %`  |
+| `click_report` `-3 dBFS` (mean / >6 / >15)       | `2.9 dB / 12.6 / 3.4 %`         | `1.8 dB / 6.5 / 3.1 %`          | `3.0 dB / 13.3 / 5.8 %`         |
+| `keys only` `-20 / -40 dBFS` open                | `0.0 / 0.0 %`                   | `0.0 / 0.0 %`                   | `1.2 / 0.0 %`                   |
+| `scenario_report` (CPU / speech / closed)        | `7.4 % / -0.5 dB / 6.65 %`      | `7.2 % / -0.4 dB / 6.63 %`      | `2.2 % / -0.3 dB / 7.62 %`      |
+
+`strength_report` stays monotonic across `0.75 -> 0.90 -> 1.00` (with `1.00` bit-identical to raw
+stock DPDFNet), `whisper_gate_report` (`2 / 5 / 3 / 4 / 6 / 100 / 41 %`) and `keyboard_call_report`
+(`1.4 %`) are unchanged, and `test_gamer_chain_with_dpdfnet_output_and_word_onsets_stay_the_same`
+keeps all 7 word onset cuts within `[-2.0, +3.8] dB` (was `[-2.0, +3.9] dB`). Note: on `-30/-10`,
+DPDFNet `gate auto` (`8.2 %`) vs `auto + la` (`8.0 %`) keeps the same `0.2 %` `out_net` lead delta,
+so Task B's `10 ms` lookahead still stands. Task E (`Sleep` / `Takeover` simplification for DFN3) was
+cancelled.
+
+Live check in `audiodg.exe` on a real microphone (2026-12-01, with `3b868e1`, word-onset protection
+off): measured latency `59.0 ms` = AEC `9.0` + DPDFNet `50.0` (DFN3 `39.0`, RNNoise `19.0`), stages
+match to `0.0 ms`; 9 live model switches without a failure; 0 stalled calls, jitter peak `0.5 ms`, mic
+chain `6.5-7.6 %` of a core in the DPDFNet minutes; pre-gain moved `+10 -> +17 dB` on quiet speech
+and whispers and sounded right by ear. Short run (~60 s of DPDFNet); with protection on (`69 ms`)
+not measured live.

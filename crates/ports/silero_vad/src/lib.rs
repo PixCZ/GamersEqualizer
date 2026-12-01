@@ -86,11 +86,13 @@ impl SileroVad {
       *context = *last;
     }
 
-    // STFT magnitudes.
+    // STFT magnitudes. Audio inputs are finite and bounded, so `sqrt(re^2 + im^2)` avoids
+    // `f32::hypot`'s scaling/branch overhead while staying within 1 ULP of it.
     let (real, imag) = weights.stft.split_at(BINS * FFT);
     for (frame, mags) in padded.windows(FFT).step_by(HOP).zip(act.as_chunks_mut::<BINS>().0) {
       for ((mag, re), im) in mags.iter_mut().zip(real.as_chunks::<FFT>().0).zip(imag.as_chunks::<FFT>().0) {
-        *mag = dot(re, frame).hypot(dot(im, frame));
+        let (r, i) = (dot(re, frame), dot(im, frame));
+        *mag = (r * r + i * i).sqrt();
       }
     }
 

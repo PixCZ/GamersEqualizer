@@ -17,16 +17,26 @@ pub fn wanted() -> bool {
 /// Stores f32 constants that feed only matrix-vector products (`EinSum` in f32 whose other operand
 /// is a single column) as f16, also inside `Scan` bodies, where DFN3 keeps its GRU recurrent
 /// weights. Lowered convolutions (several columns) keep f32: their weights are small, so half the
-/// bytes saves nothing, while the f16 kernels for them are slower. Run on a typed model before
-/// `into_optimized`. Returns the bytes saved.
+/// bytes saves nothing, while the f16 kernels for them are slower.
+///
+/// On AVX-512 CPUs, products with `m < 32` also keep f32: tract 0.23.11 has `avx512_mmm_f32_16x1`
+/// for f32 only and falls back to AVX2 `fma_mmm_f32_32x1` for f16 (half-wasted rows, slower on
+/// both DFN3 and DPDFNet). Without AVX-512, keeping `m < 32` as f16 is faster because tract picks
+/// `fma_mmm_f32_32x1` instead of `fma_mmm_f32_64x1` (which wastes 75 % of rows).
+///
+/// Run on a typed model before `into_optimized`. Returns the bytes saved.
 ///
 /// shortcut: the recurrent weight of `GruSeq` (packed by the op itself as f32) stays f32.
 pub fn convert(model: &mut TypedModel) -> TractResult<usize> {
+    convert_with_min_rows(model, if tract_uses_avx512() { 32 } else { 1 })
+}
+
+fn convert_with_min_rows(model: &mut TypedModel, min_rows: usize) -> TractResult<usize> {
     let mut saved = 0;
     for id in 0..model.nodes.len() {
         if let Some(scan) = model.node(id).op_as::<Scan>() {
             let mut scan = scan.clone();
-            let inner = convert(&mut scan.body)?;
+            let inner = convert_with_min_rows(&mut scan.body, min_rows)?;
             if inner > 0 {
                 saved += inner;
                 model.node_mut(id).op = Box::new(scan);
@@ -43,6 +53,7 @@ pub fn convert(model: &mut TypedModel) -> TractResult<usize> {
                     e.operating_dt == f32::datum_type()
                         && e.q_params.is_none()
                         && columns(model, s.node, e, s.slot) == Some(1)
+                        && (min_rows <= 1 || rows(model, s.node, e, s.slot).is_some_and(|m| m >= min_rows))
                 })
             });
         if val.datum_type() != f32::datum_type()
@@ -58,6 +69,38 @@ pub fn convert(model: &mut TypedModel) -> TractResult<usize> {
     }
     model.refresh_output_facts()?;
     Ok(saved)
+}
+
+/// Mirrors `tract_linalg::isa::native()` so `TRACT_CPU_ISA=-avx512f` benchmarks switch both
+/// tract's x86_64 matmul kernels and the `min_rows` guard to AVX2 together.
+fn tract_uses_avx512() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let disabled = std::env::var("TRACT_CPU_ISA").is_ok_and(|v| v.contains("-avx512f"));
+        !disabled && is_x86_feature_detected!("avx512f")
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        false
+    }
+}
+
+/// Rows (`m`) of the product: output elements along axes present in the weight (input `slot`)
+/// and absent from the activation (the other input). `None` when a dimension is symbolic.
+fn rows(model: &TypedModel, node: usize, einsum: &EinSum, slot: usize) -> Option<usize> {
+    let other = 1usize.checked_sub(slot)?;
+    let shape = model.outlet_fact(OutletId::new(node, 0)).ok()?.shape.as_concrete()?.to_vec();
+    let mut m = 1;
+    for axis in einsum.axes.iter_all_axes() {
+        if axis.inputs.get(slot).is_some_and(|p| !p.is_empty())
+            && axis.inputs.get(other).is_some_and(|p| p.is_empty())
+        {
+            for &pos in axis.outputs.first()? {
+                m *= shape.get(pos)?;
+            }
+        }
+    }
+    Some(m)
 }
 
 /// Columns of the product: output elements along axes the weight (input `slot`) lacks. `None`

@@ -178,7 +178,7 @@ pub struct ShmHeader {
   pub mic_gate_gain_min_db_x10: AtomicI32,
   /// Closed-gate floor now, incl. the leveler extra, dB x 10 (0 = gate off).
   pub mic_gate_floor_db_x10: AtomicI32,
-  /// DeepFilterNet pre-gain now, dB x 10.
+  /// Heavy-model input pre-gain now, dB x 10 (DFN3 and DPDFNet).
   pub mic_df_pre_gain_db_x10: AtomicI32,
   /// Blocks (cumulative) in which the rescue path was mixed in over half.
   pub mic_rescue_blocks: AtomicU32,

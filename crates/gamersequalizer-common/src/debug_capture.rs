@@ -91,7 +91,7 @@ pub const DEBUG_VARS: [(&str, &str); 55] = [
   ("gate_gain_db", "noise gate gain after the block, dB (-100 floor), NaN gate off"),
   ("gate_hold_left", "noise gate hold still to run (samples), -1 gate off"),
   ("gate_floor_db", "closed-gate attenuation incl. the leveler extra, dB, NaN gate off"),
-  ("df_pre_gain_db", "DeepFilterNet input pre-gain, dB (applies only while DFN3 runs)"),
+  ("df_pre_gain_db", "heavy-model input pre-gain, dB (DFN3 and DPDFNet)"),
   ("rescue_mix", "click rescue: RNNoise's share of the output 0..1"),
   ("rescue_hold_left", "click rescue hold still to run (samples)"),
   ("asleep", "heavy model asleep for a pause, RNNoise stands in (1)"),

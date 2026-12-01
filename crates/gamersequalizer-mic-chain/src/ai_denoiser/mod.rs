@@ -1,5 +1,5 @@
 //! Neural noise suppression: RNNoise (nnnoiseless, light), DeepFilterNet 3 (higher quality,
-//! ~2 % of a core) or DPDFNet-2 (best on soft speech, ~11 %, see `dpdfnet`). The heavy models
+//! ~2 % of a core) or DPDFNet-2 (strongest suppression, ~7 %, see `dpdfnet`). The heavy models
 //! load on first selection (DFN3 ~80 ms, DPDFNet ~120 ms) and then stay in memory. The stream
 //! loads its selected model before audio starts (`set_model`); a live switch (`request_model`)
 //! loads on a short-lived thread while RNNoise keeps running, so the audio thread never stalls.
@@ -54,7 +54,7 @@ const GATE_FLOOR_DB: f32 = -12.0;
 /// The floor goes up to this much further down while the leveler boosts (`set_gate_floor_extra_db`),
 /// so the noise in pauses doesn't rise with the leveler's gain.
 const GATE_FLOOR_EXTRA_MAX_DB: f32 = 12.0;
-/// Most the input may be raised for DeepFilterNet (see `AiVoiceIsolator::set_pre_gain_db`).
+/// Most the input may be raised for heavy models (DFN3 and DPDFNet; see `set_pre_gain_db`).
 const DF_PRE_GAIN_MAX_DB: f32 = 24.0;
 /// Shared-memory gate value at or below this = gate off; anything above = automatic gate.
 /// (The setting used to be a level threshold; the gate no longer has one.)
@@ -68,16 +68,17 @@ const GATE_LOOKAHEAD_DB: f32 = 0.5;
 /// syllables the gate cuts over no gate, DFN3 1.4-3.7 -> 0.3-2.3 %, DPDFNet 0.8-1.3 -> 0.2-0.9 %,
 /// RNNoise 1.9-3.5 -> 1.4-1.9 %; 50 ms only ~0.4 points better. Keys alone open the gate no
 /// more often. Per model (`lookahead_sweep`, private voice, 2026-11-08; soft syllables lost in
-/// the three mixes, keys open unchanged): 15 ms costs RNNoise 0.2-0.5 points over 30 ms
-/// (20 ms is no better than 15), DFN3 0.2-0.5, and DPDFNet loses nothing down to 10 ms (its
-/// 60 ms latency already puts the input detector far ahead). Together with AEC3's ~9 ms
-/// every model ends up below its old 30 ms total.
-const RNNOISE_LOOKAHEAD_SAMPLES: usize = 48 * 15;
+/// the three mixes, keys open unchanged): 15 ms costs DFN3 0.2-0.5 points over 30 ms, and
+/// DPDFNet loses nothing down to 10 ms. With lazy `FrameOutput` RNNoise dropped from 20 to 10 ms,
+/// so 15 or 20 ms left total lead below Silero's 32 ms chunk (25 / 30 ms; soft syllables lost on
+/// -45 dBFS jumped 0.3 -> 0.9 %); 25 ms keeps the 35 ms total (3 ms ahead of Silero) while
+/// cutting RNNoise to 10 ms whenever lookahead or the gate is off.
+const RNNOISE_LOOKAHEAD_SAMPLES: usize = 48 * 25;
 const DF_LOOKAHEAD_SAMPLES: usize = 48 * 15;
 const DPDF_LOOKAHEAD_SAMPLES: usize = 48 * 10;
 /// Gate stays open this long after the last speech frame (word tails, short pauses), counted
 /// at the output: the detector hears the raw input a model latency early, so the gate adds
-/// that latency on top (else DPDFNet's 60 ms lead would leave only ~140 ms).
+/// that latency on top (else DPDFNet's 50 ms lead would leave only ~150 ms).
 const GATE_HOLD_SAMPLES: usize = 48 * 200;
 /// No speech on the input detector for this long puts a heavy model to sleep (see `asleep`).
 const SLEEP_AFTER_SAMPLES: usize = 48_000 * 2;
@@ -140,14 +141,14 @@ const FLOOR_MIN_DB: f32 = -100.0;
 /// 5.8 %), speech frames lost > 6 dB 7.5 -> 7.8 % (`near_pause_report`).
 const RESCUE_SOFT_PROB: f32 = 0.15;
 
-/// Added latency, 48 kHz samples. Both = output FIFO priming (one frame, so any block size
-/// works) + the model's own delay. Measured in `test_measured_latency_matches_constants`.
-/// RNNoise: 480 priming + 480 overlap-add window.
-const RNNOISE_LATENCY_SAMPLES: usize = 2 * FRAME_SIZE;
+/// Added latency on whole 480-sample blocks, 48 kHz samples (unaligned blocks switch `FrameOutput`
+/// once to +1 frame of priming). Measured in `test_measured_latency_matches_constants`.
+/// RNNoise: 480 overlap-add window (10 ms).
+const RNNOISE_LATENCY_SAMPLES: usize = FRAME_SIZE;
 
-/// DeepFilterNet 3: 480 priming + (fft 960 - hop 480) STFT overlap + 2 lookahead frames * 480.
-const DF_LATENCY_SAMPLES: usize = 4 * 480;
-/// DPDFNet: 480 priming + 480 STFT overlap + 4 lookahead hops (2880 = 60 ms).
+/// DeepFilterNet 3: (fft 960 - hop 480) STFT overlap + 2 lookahead frames * 480 (1440 = 30 ms).
+const DF_LATENCY_SAMPLES: usize = 3 * 480;
+/// DPDFNet: 480 STFT overlap + 4 lookahead hops (2400 = 50 ms).
 const DPDF_LATENCY_SAMPLES: usize = dpdfnet::LATENCY_SAMPLES;
 
 /// Internal state for the debug capture (`AiVoiceIsolator::debug_state`), after the last block.
@@ -167,7 +168,7 @@ pub struct DenoiseDebug {
   pub gate_gain: f32,
   pub gate_hold_left: usize,
   pub gate_floor: f32,
-  /// Linear DeepFilterNet pre-gain (1.0 = none).
+  /// Linear heavy-model pre-gain (DFN3 and DPDFNet; 1.0 = none).
   pub df_pre_gain: f32,
   pub rescue_mix: f32,
   pub rescue_hold_left: usize,
@@ -188,7 +189,7 @@ pub struct AiVoiceIsolator {
   selected: DenoiseModel,
   active: DenoiseModel,
   strength: f32, // 0.0 to 1.0
-  /// Linear gain DeepFilterNet gets on its input and gives back on its output (1.0 = none).
+  /// Linear gain the heavy models (DFN3 and DPDFNet) get on input and give back on output (1.0 = none).
   df_pre_gain: f32,
   gate: NoiseGate,
   /// Speech on the raw input (the leveler; the gate, a model latency ahead of the output). Fed by
@@ -199,10 +200,10 @@ pub struct AiVoiceIsolator {
   /// on soft syllables fell from ~0.95 to <0.1 and the gate cut 18-31 % of them).
   vad_out: VoiceHysteresis,
   /// RNNoise run only for its voice probability: on the raw input while a heavy model is selected,
-  /// asleep or not (RNNoise 0.2, Full; ~10x the 2017 pass, ~2.8 % of a core). Its probability describes the
+  /// asleep or not (RNNoise 0.2, Full; ~3.5x the 2017 pass, ~0.5 % of a core). Its probability describes the
   /// frame before the one just fed (one frame of network lookahead), so it reports 10 ms later
   /// than the 2017 detector did; it still leads the heavy model's output by that model's
-  /// latency - 10 ms (DFN3 30 ms, DPDFNet 50 ms) plus the lookahead, so the output latency does
+  /// latency - 10 ms (DFN3 20 ms, DPDFNet 40 ms) plus the lookahead, so the output latency does
   /// not change and the gate's hold (counted from the report) only ends 10 ms later...
   in_net: VoiceNet,
   /// ...and on the denoised output, with the gate on.
@@ -210,9 +211,9 @@ pub struct AiVoiceIsolator {
   /// Silero VAD on the raw input, with the gate on: a second key for the gate only. The model's
   /// sleep keeps to `vad` (`heard_voice`); the leveler and the automatic input gain to the
   /// stricter `level_key` (`heard_level_voice`): a whisper Silero hears must not be learned as
-  /// the speech level. One probability per 32 ms, still ahead of
-  /// the output by the model's latency + lookahead - 32 ms (RNNoise alone: 3 ms). None: its
-  /// weights failed to load (a corrupt build), the gate runs without it.
+  /// the speech level. One probability per 32 ms, still ahead of the output with lookahead by
+  /// latency + lookahead - 32 ms (RNNoise: 3 ms, DFN3: 13 ms, DPDFNet: 28 ms on 480-sample
+  /// blocks). None: its weights failed to load (a corrupt build), the gate runs without it.
   soft_net: Option<Vad48k>,
   /// `SOFT_VOICE_PROB`; tests switch the key off with infinity.
   soft_voice_prob: f32,
@@ -271,6 +272,9 @@ pub struct AiVoiceIsolator {
   /// Heavy-model output samples still to silence after a `flush`: its recurrent state and
   /// lookahead frames hold the audio from before (one model latency of it).
   mute_left: usize,
+  /// An unaligned block arrived since the last reset/flush: every active engine's `FrameOutput`
+  /// holds one primed frame (`FRAME_SIZE`) of extra latency so all paths stay phase-aligned.
+  buffered: bool,
   /// Samples since the raw-input detectors last heard a voice (`RESCUE_IDLE_SAMPLES`).
   no_voice_samples: usize,
   /// RNNoise ran in the last block; the rescue starting it again waits `rescue_warm_left`.
@@ -334,6 +338,7 @@ impl AiVoiceIsolator {
       heard_level_voice: false,
       loading: None,
       mute_left: 0,
+      buffered: false,
       no_voice_samples: 0,
       rnnoise_ran: false,
       rescue_warm_left: 0,
@@ -341,7 +346,7 @@ impl AiVoiceIsolator {
   }
 
   pub fn set_strength(&mut self, strength: f32) {
-    self.strength = strength.clamp(0.0, 1.0);
+    self.strength = if strength.is_finite() { strength.clamp(0.0, 1.0) } else { 0.0 };
   }
 
   /// Shared-memory gate setting: at or below `GATE_OFF_DB` = off, at or above
@@ -370,13 +375,11 @@ impl AiVoiceIsolator {
   /// Closed gate `extra_db` (0..=`GATE_FLOOR_EXTRA_MAX_DB`) under `GATE_FLOOR_DB`: the leveler's
   /// boost after the gate, so pauses stay where they were without it. Takes effect at once (the
   /// gate gain glides to the new floor).
-  /// DeepFilterNet cuts a voice that reaches it too quiet: a mic at -54 dBFS voice level lost
-  /// 45.6 dB (the 2026-11-09 capture, replayed offline), +4 dB on the input 16.6 dB, +10 dB
-  /// 1.4 dB; the same voice at -47.5 dBFS passes untouched, so the cliff is a few dB wide.
-  /// RNNoise and DPDFNet pass the quiet voice (-0.7 / -1.8 dB). So the leveler's boost (the
-  /// voice is quiet exactly when it is large) is applied to DeepFilterNet's input and removed
-  /// from its output: the model sees the voice at a normal level, everything else sees it as
-  /// before. The leveler follows it a block late (its gain moves in ~100 ms).
+  /// Both heavy models lose quiet voices below their internal floor: DeepFilterNet drops a -54 dBFS
+  /// mic by 45 dB, and DPDFNet crushes quiet whisper under room noise by 37-43 dB at -12/-24 dB
+  /// input level. So the leveler's boost (large exactly when the voice is quiet) is applied to the
+  /// heavy model's input and removed from its output: the model sees a normal level while everything
+  /// else sees it as before. The leveler follows it a block late (its gain moves in ~100 ms).
   pub fn set_pre_gain_db(&mut self, db: f32) {
     let db = if db.is_finite() { db.clamp(0.0, DF_PRE_GAIN_MAX_DB) } else { 0.0 };
     self.df_pre_gain = 10f32.powf(db / 20.0);
@@ -461,9 +464,15 @@ impl AiVoiceIsolator {
     self.heard_level_voice
   }
 
+  /// Active model's latency right now, including the lazy one-frame FIFO buffer once an
+  /// unaligned block arrives (0 while bypassed).
+  pub fn latency_now_samples(&self) -> usize {
+    if self.bypassed { 0 } else { latency_samples(self.active) + if self.buffered { FRAME_SIZE } else { 0 } }
+  }
+
   /// Model latency + gate lookahead (0 while bypassed). The same while a heavy model sleeps.
   pub fn output_lead_samples(&self) -> usize {
-    if self.bypassed { 0 } else { latency_samples(self.active) + self.delay.len() }
+    if self.bypassed { 0 } else { self.latency_now_samples() + self.delay.len() }
   }
 
   /// Gate lookahead in the output right now (0 while the gate or the lookahead is off).
@@ -509,8 +518,8 @@ impl AiVoiceIsolator {
   }
 
   /// Process microphone samples in place.
-  /// RNNoise adds a fixed latency of one frame (10 ms) plus the model's own frame;
-  /// every output sample is processed, whatever the block size.
+  /// On whole 480-sample blocks each model adds only its own frame/lookahead delay; the first
+  /// unaligned block switches once to one primed frame (+10 ms) so every output sample is processed.
   pub fn process_samples(&mut self, samples: &mut [f32]) {
     (self.in_prob, self.out_prob, self.rescue_prob, self.soft_prob) = (-1.0, -1.0, -1.0, -1.0);
     self.poll_load();
@@ -527,7 +536,7 @@ impl AiVoiceIsolator {
     }
 
     if self.strength <= 0.001 {
-      // Audio passes untouched, but a detector (`in_net`, ~2.8 % of a core) keeps running while
+      // Audio passes untouched, but a detector (`in_net`, ~0.5 % of a core) keeps running while
       // someone listens: the leveler and the automatic input gain learn only from speech it hears.
       self.bypassed = true;
       if !self.voice_wanted {
@@ -572,7 +581,19 @@ impl AiVoiceIsolator {
 
     let (active, strength, gate_on) = (self.active, self.strength, self.gate.enabled);
     let heavy = active.is_heavy();
-    let latency = latency_samples(active);
+    if !self.buffered && !samples.len().is_multiple_of(FRAME_SIZE) {
+      self.buffered = true;
+      // Priming inserts one hop of silence ahead of any remaining stale output after a flush.
+      if self.mute_left > 0 {
+        self.mute_left += FRAME_SIZE;
+      }
+      if let Some(t) = self.sleep.takeover.as_mut()
+        && t.done < t.fade_at
+      {
+        t.fade_at += FRAME_SIZE;
+      }
+    }
+    let latency = latency_samples(active) + if self.buffered { FRAME_SIZE } else { 0 };
     let activity = heavy && self.note_activity(samples);
     // Speech again while handing a pause to RNNoise, before RNNoise is heard at all: stay with
     // the heavy model (finishing the handover put the word's onset through RNNoise, and the
@@ -602,13 +623,16 @@ impl AiVoiceIsolator {
     if rescue_on && !self.rnnoise_ran {
       // RNNoise's buffers and the delay hold audio from before the pause, its state is stale.
       self.rnnoise.restart();
+      if self.buffered {
+        self.rnnoise.prime();
+      }
       self.sleep.delay.clear();
       self.rescue_warm_left = STAND_IN_WARMUP_SAMPLES;
     }
     self.rnnoise_ran = rnnoise_on;
     if rescue_on {
       // No-op unless the length changed (model switch): aligns RNNoise with DFN3's output.
-      self.sleep.delay.set_len(latency.saturating_sub(RNNOISE_LATENCY_SAMPLES));
+      self.sleep.delay.set_len(latency_samples(active).saturating_sub(RNNOISE_LATENCY_SAMPLES));
     }
     let n = samples.len();
     if heavy_on && rnnoise_on && self.spare.len() < n {
@@ -671,7 +695,7 @@ impl AiVoiceIsolator {
       *aec_soft_run = 0;
     }
     // The chunk just reported and the one before cover what DFN3 puts out now (its latency is
-    // 40 ms, a chunk 32 ms).
+    // 30 ms, a chunk 32 ms).
     let soft_voice_now = soft_net.is_none() || soft_recent[0].max(soft_recent[1]) > RESCUE_SOFT_PROB;
     // Raw-input detector, a model latency ahead of the output (opens on word onsets in time):
     // RNNoise's own voice probability when it is the model, else `in_net` (RNNoise 0.2), also
@@ -700,7 +724,9 @@ impl AiVoiceIsolator {
     if heavy_on {
       match (active, deepfilter.as_mut(), dpdfnet.as_mut()) {
         (DenoiseModel::DeepFilterNet, Some(df), _) => df.process(samples, strength, *df_pre_gain),
-        (DenoiseModel::DpdfNet, _, Some(dp)) => dp.process(samples, atten_lim(strength)),
+        (DenoiseModel::DpdfNet, _, Some(dp)) => {
+          dp.process_with(samples, atten_lim(strength), *df_pre_gain, dpdf_tail_alpha(strength))
+        }
         _ => {}
       }
       let muted = (*mute_left).min(n);
@@ -793,6 +819,7 @@ impl AiVoiceIsolator {
   /// before, keeps the loaded models and their network states, allocates nothing.
   pub fn flush(&mut self) {
     self.rnnoise_ran = false;
+    self.buffered = false;
     self.sleep.clear();
     self.rescue.reset();
     self.rnnoise.flush();
@@ -861,15 +888,24 @@ impl AiVoiceIsolator {
   fn start_takeover(&mut self, to_sleep: bool, latency: usize) {
     if to_sleep {
       self.rnnoise.restart();
-      self.sleep.delay.set_len(latency.saturating_sub(RNNOISE_LATENCY_SAMPLES));
+      if self.buffered {
+        self.rnnoise.prime();
+      }
+      self.sleep.delay.set_len(latency_samples(self.active).saturating_sub(RNNOISE_LATENCY_SAMPLES));
       self.sleep.delay.clear();
     } else {
       // Its FIFOs hold audio from before the pause; the model's own state warms up again.
       if let Some(df) = self.deepfilter.as_mut() {
         df.reset();
+        if self.buffered {
+          df.prime();
+        }
       }
       if let Some(dp) = self.dpdfnet.as_mut() {
         dp.restart();
+        if self.buffered {
+          dp.prime();
+        }
       }
     }
     let fade_at = if to_sleep { latency.max(STAND_IN_WARMUP_SAMPLES) } else { latency };
@@ -957,6 +993,7 @@ impl AiVoiceIsolator {
   /// the heavy models' buffers emptied.
   fn reset_engines(&mut self) {
     self.rnnoise_ran = false;
+    self.buffered = false;
     self.sleep.clear();
     self.rescue.reset();
     // As in `flush`: DeepFilterNet keeps the frames it held when it last ran (another model ran
@@ -980,6 +1017,12 @@ fn atten_lim(strength: f32) -> Option<f32> {
     let db = DF_MIN_ATTEN_DB + strength * (DF_MAX_ATTEN_DB - DF_MIN_ATTEN_DB);
     Some(10f32.powf(-db / 20.0))
   }
+}
+
+/// DPDFNet pre-OLA tail-recovery exponent: 0.70 at default strength (<= 0.75), tapering linearly to
+/// 1.0 (off) at 1.0 so maximum strength runs raw unboosted DPDFNet.
+fn dpdf_tail_alpha(strength: f32) -> f32 {
+  (1.0 - (1.0 - strength) * 1.2).clamp(0.70, 1.0)
 }
 
 fn lookahead_samples(model: DenoiseModel) -> usize {

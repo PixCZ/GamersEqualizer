@@ -95,9 +95,9 @@ get it)
 
    | Model            | Added delay | What to expect                                                         |
    | ---------------- | ----------- | ---------------------------------------------------------------------- |
-   | RNNoise          | 20 ms       | Lightest; removes very little noise                                    |
-   | DeepFilterNet 3  | 40 ms       | Removes noise well; a keystroke during speech sometimes gets through   |
-   | DPDFNet          | 60 ms       | Best at removing noise, but slightly changes the tone of your voice    |
+   | RNNoise          | 10 ms       | Lightest; removes very little noise                                    |
+   | DeepFilterNet 3  | 30 ms       | Removes noise well; a keystroke during speech sometimes gets through   |
+   | DPDFNet          | 50 ms       | Best at removing noise, but slightly changes the tone of your voice    |
 
 3. Voice EQ, voice leveler, and boost with a limiter.
 

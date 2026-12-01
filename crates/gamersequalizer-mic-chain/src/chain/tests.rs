@@ -290,14 +290,23 @@ fn test_gamer_chain_output_and_word_onsets_stay_the_same() {
   // G3 (2026-11-28): behind `AecState::Locked` the leveler also hears speech through Silero
   // (`AEC_LEVEL_SOFT_PROB`), so second 7 learns a softer syllable AEC3 hid from `in_net` (+0.17 dB)
   // and second 6 moves by -0.001 dB.
-  gamer_chain(DenoiseModel::DeepFilterNet, [0.0034573, 54.917, 33.046, 47.605, 102.05, 170.05, 56.160, 60.175]);
+  // G4 (2026-12-01): lazy `FrameOutput` cuts DFN3 latency 40 -> 30 ms on 480-sample blocks,
+  // shifting output 10 ms earlier across each 1 s boundary; all 7 word onset cuts stay within
+  // [-2.0, +3.5] dB.
+  gamer_chain(DenoiseModel::DeepFilterNet, [0.0034563, 54.941, 33.286, 50.656, 99.250, 171.37, 55.274, 59.089]);
 }
 
 /// The same with DPDFNet, the strongest model.
 #[test]
 fn test_gamer_chain_with_dpdfnet_output_and_word_onsets_stay_the_same() {
   // G1 (2026-11-28): first values.
-  gamer_chain(DenoiseModel::DpdfNet, [3.8103e-5, 59.258, 31.938, 45.497, 101.42, 175.36, 60.220, 56.097]);
+  // G2 (2026-12-01): lazy `FrameOutput` cuts DPDFNet latency 60 -> 50 ms on 480-sample blocks,
+  // shifting output 10 ms earlier across each 1 s boundary; all 7 word onset cuts stay within
+  // [-2.0, +3.9] dB.
+  // G3 (2026-12-01): DPDFNet receives delayed `df_pre_gain` (aligned to its 4-hop lookahead
+  // before OLA) and pre-OLA speech-band tail recovery (`tail_alpha` 0.70, `TAIL_KNEE` 0.08); all
+  // 7 word onset cuts stay within [-2.0, +3.8] dB.
+  gamer_chain(DenoiseModel::DpdfNet, [3.8288e-5, 59.388, 40.925, 44.705, 93.800, 171.14, 60.534, 62.372]);
 }
 
 const GAMER_SECONDS: usize = 8;

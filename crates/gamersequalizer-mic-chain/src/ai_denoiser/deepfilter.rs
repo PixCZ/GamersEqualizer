@@ -44,10 +44,12 @@ impl DeepFilterEngine {
   }
 
   pub(super) fn process(&mut self, samples: &mut [f32], strength: f32, pre_gain: f32) {
+    let pre_gain = if pre_gain.is_finite() && pre_gain > 0.0 { pre_gain } else { 1.0 };
     // Strength maps to the model's own attenuation limit (no dry/wet blend: DF's output
     // is delayed by its look-ahead, a blend would comb-filter).
     self.model.atten_lim = atten_lim(strength);
 
+    self.output.begin_block(samples.len(), self.input.pending());
     self.input.push_scaled(samples, pre_gain);
     while let Some(frame) = self.input.window() {
       for (dst, src) in self.in_frame.iter_mut().zip(frame) {
@@ -66,7 +68,9 @@ impl DeepFilterEngine {
       }
     }
     self.output.drain_into(samples);
-    samples.iter_mut().for_each(|s| *s /= pre_gain);
+    if pre_gain != 1.0 {
+      samples.iter_mut().for_each(|s| *s /= pre_gain);
+    }
   }
 
   /// Drops the buffered audio and keeps the network's state: real-time safe (no allocation),
@@ -74,6 +78,11 @@ impl DeepFilterEngine {
   pub(super) fn reset(&mut self) {
     self.input.clear();
     self.output.clear();
+  }
+
+  /// Match a buffered stand-in when waking mid-stream on an unaligned host.
+  pub(super) fn prime(&mut self) {
+    self.output.prime();
   }
 
   /// `reset` plus fresh network states. Allocates (new tract states): cold start only.
