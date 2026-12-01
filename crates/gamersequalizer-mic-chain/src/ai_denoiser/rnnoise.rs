@@ -28,6 +28,7 @@ impl RnNoiseEngine {
 
   /// `on_prob`: RNNoise's voice probability of each input frame it completes.
   pub(super) fn process(&mut self, samples: &mut [f32], strength: f32, mut on_prob: impl FnMut(f32)) {
+    self.output.begin_block(samples.len(), self.input.pending());
     self.input.push(samples);
 
     let mut temp_out = [0.0f32; FRAME_SIZE];
@@ -79,5 +80,10 @@ impl RnNoiseEngine {
     self.input.clear();
     self.output.clear();
     self.prev_dry = [0.0; FRAME_SIZE];
+  }
+
+  /// Match a buffered heavy engine when restarting mid-stream on an unaligned host.
+  pub(super) fn prime(&mut self) {
+    self.output.prime();
   }
 }

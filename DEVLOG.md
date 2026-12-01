@@ -4497,3 +4497,46 @@ Game channel plays. Dragging applies in memory; the file is written on release.
 
 Not measured: the CPU saving of these four (no `cpu-stats` run before / after), and the click on a
 profile switch was checked by a unit test on the filter state, not by ear.
+
+## Milestone 76: Lazy `FrameOutput` (-10 ms latency across all mic denoisers) (2026-12-01)
+
+Branch `perf/mic-latency-and-dsp`, Task A of `docs/mic-latency-and-simplification-spec.md`. No
+shared-memory layout change.
+
+**Cause.** `EchoCanceller3` already runs with zero extra FIFO lag on whole 480-sample (10 ms)
+blocks — what `audiodg.exe` feeds at 48 kHz — and enables its 10 ms buffer only once an unaligned
+block arrives. All three mic denoisers (`rnnoise.rs`, `deepfilter.rs`, `dpdfnet.rs`) used
+`FrameOutput` (`frame_fifo.rs`), which unconditionally pre-filled 480 zeros (+10 ms dead latency).
+
+**Fix.** Made `FrameOutput` lazy (`begin_block` / `prime`, zero-allocation on the real-time path):
+whole multiples of `hop` (480) add 0 extra samples; the first unaligned block (`441`, `96`, `144`)
+switches once to +1 primed hop until `clear` / `flush` / `reset`. `AiVoiceIsolator` tracks
+`buffered` across engines so `Takeover`, `ClickRescue`, `mute_left` (incremented by `FRAME_SIZE` if
+priming lands ahead of stale post-flush output), `output_lead_samples()`, `VoiceLeveler`, and
+`LatencyMeter` all stay phase-aligned. Updated `RNNOISE_LATENCY_SAMPLES` (480 = 10 ms),
+`DF_LATENCY_SAMPLES` (1440 = 30 ms), and `dpdfnet::LATENCY_SAMPLES` (2400 = 50 ms); UI pills and
+logs derive from `AiVoiceIsolator::latency_ms` / `lookahead_ms` and SHM telemetry.
+
+**RNNoise lookahead adjustment.** Dropping RNNoise from 20 to 10 ms moved its total lead with
+"Protect word onsets" (`15 ms` lookahead) from 35 ms to 25 ms, below Silero VAD's 32 ms chunk size:
+soft syllables lost on `-45 dBFS` rose `0.3 -> 0.9 %` (`private_report`), and `lookahead_sweep`
+confirmed the cliff sits right at 32 ms (`15 ms` and `20 ms` both scored `0.5 / 0.9 / 1.0 %`).
+Raised `RNNOISE_LOOKAHEAD_SAMPLES` from `15 ms` to `25 ms`, keeping total latency with lookahead at
+35 ms (3 ms ahead of Silero, zero voice regression) while delivering the full `-10 ms` (`20 -> 10 ms`)
+whenever lookahead or the gate is off.
+
+| Model (480-sample blocks) | Model latency | With lookahead | `private_report` auto+la (-20 / -45 / -30 dBFS)           | `near_pause_report` (pauses / >6 / >15 / tails) |
+| ------------------------- | ------------- | -------------- | --------------------------------------------------------- | ----------------------------------------------- |
+| RNNoise                   | 20 -> 10 ms   | 35 -> 35 ms    | `0.2/0.0 [14.0]` \| `0.2/0.0 [13.6]` \| `0.9/0.0 [12.1]`  | `12.1 dB / 3.0 / 0.6 / 1.0 %`                   |
+| DeepFilterNet 3           | 40 -> 30 ms   | 55 -> 45 ms    | `0.9/0.4 [27.2]` \| `2.4/1.4 [20.0]` \| `5.2/1.4 [21.3]`  | `21.3 dB / 7.9 / 3.4 / 21.6 %`                  |
+| DPDFNet                   | 60 -> 50 ms   | 70 -> 60 ms    | `2.1/0.0 [50.3]` \| `3.0/0.0 [53.4]` \| `11.3/0.4 [48.4]` | `48.4 dB / 11.5 / 6.2 / 71.7 %`                 |
+
+Unaligned blocks (`441 / 96 / 144`) stay deterministic at `20 / 40 / 60 ms`
+(`test_measured_latency_matches_constants`). `LatencyMeter` (`test_measures_the_real_chain`,
+`test_measures_after_the_model_slept` with AEC3 + lookahead) matches stages to 0.0 ms: RNNoise
+44.0 ms, DFN3 54.0 ms, DPDFNet 69.0 ms. `whisper_gate_report` (2 % whisper under closed gate,
+100 % keys), `click_report`, `leveler_report` (`+7.1 / +7.1 / +7.4 dB` at 84 s), `scenario_report`,
+and `chain_report` show no voice regression.
+
+Not checked yet: live listening inside `audiodg.exe` on a real microphone (before merging to
+`main`), and the Task B lookahead sweep for DFN3 (`0/5/10/15 ms`) and DPDFNet (`0/5/10 ms`).

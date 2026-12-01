@@ -48,6 +48,7 @@ impl DeepFilterEngine {
     // is delayed by its look-ahead, a blend would comb-filter).
     self.model.atten_lim = atten_lim(strength);
 
+    self.output.begin_block(samples.len(), self.input.pending());
     self.input.push_scaled(samples, pre_gain);
     while let Some(frame) = self.input.window() {
       for (dst, src) in self.in_frame.iter_mut().zip(frame) {
@@ -74,6 +75,11 @@ impl DeepFilterEngine {
   pub(super) fn reset(&mut self) {
     self.input.clear();
     self.output.clear();
+  }
+
+  /// Match a buffered stand-in when waking mid-stream on an unaligned host.
+  pub(super) fn prime(&mut self) {
+    self.output.prime();
   }
 
   /// `reset` plus fresh network states. Allocates (new tract states): cold start only.

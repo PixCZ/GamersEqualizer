@@ -15,10 +15,13 @@ pub(crate) struct FrameInput {
   hop: usize,
 }
 
-/// Output primed with one hop of silence, so every block gets as many samples out as it put in.
+/// Output FIFO. On blocks that are multiples of `hop` (and aligned input) it adds zero latency;
+/// on the first unaligned block it switches once to one primed hop of silence so every block
+/// still gets as many samples out as it put in (same lazy pattern as `EchoCanceller3::buffered`).
 pub(crate) struct FrameOutput {
   buf: Vec<f32>,
   hop: usize,
+  buffered: bool,
 }
 
 impl FrameInput {
@@ -26,6 +29,11 @@ impl FrameInput {
     let mut input = Self { buf: Vec::with_capacity(window + hop * 4), window, hop };
     input.clear();
     input
+  }
+
+  /// Unprocessed samples waiting for the next hop (`0` when aligned to `hop`).
+  pub(crate) fn pending(&self) -> usize {
+    self.buf.len().saturating_sub(self.window - self.hop)
   }
 
   pub(crate) fn push(&mut self, samples: &[f32]) {
@@ -55,9 +63,33 @@ impl FrameInput {
 
 impl FrameOutput {
   pub(crate) fn new(hop: usize) -> Self {
-    let mut output = Self { buf: Vec::with_capacity(hop * 4), hop };
-    output.clear();
-    output
+    Self { buf: Vec::with_capacity(hop * 4), hop, buffered: false }
+  }
+
+  /// Switches once to one primed hop of silence when this block does not line up with `hop`.
+  /// Call at the start of a block, before pushing samples into `FrameInput` / `FrameOutput`.
+  pub(crate) fn begin_block(&mut self, block_len: usize, pending_in: usize) {
+    if !self.buffered && (pending_in != 0 || !block_len.is_multiple_of(self.hop)) {
+      self.prime();
+    }
+  }
+
+  /// Turns on the one-hop priming (no-op if already primed). Real-time safe when called with an
+  /// empty buffer (`hop <= capacity`), as at the start of a block or right after `clear`.
+  pub(crate) fn prime(&mut self) {
+    if !self.buffered {
+      self.buffered = true;
+      if self.buf.is_empty() {
+        self.buf.resize(self.hop, 0.0);
+      } else {
+        self.buf.splice(0..0, std::iter::repeat_n(0.0, self.hop));
+      }
+    }
+  }
+
+  #[cfg(test)]
+  pub(crate) fn is_buffered(&self) -> bool {
+    self.buffered
   }
 
   pub(crate) fn push(&mut self, sample: f32) {
@@ -68,20 +100,20 @@ impl FrameOutput {
     self.buf.extend(samples);
   }
 
-  /// Moves finished samples into `samples`; the primed hop guarantees enough are there.
+  /// Moves finished samples into `samples`.
   pub(crate) fn drain_into(&mut self, samples: &mut [f32]) {
     let n = samples.len().min(self.buf.len());
     for (dst, src) in samples.iter_mut().zip(self.buf.drain(..n)) {
       *dst = src;
     }
-    // Only reachable for a block longer than the priming: silence, never the raw input.
+    // Only reachable for a block longer than the available output: silence, never the raw input.
     samples.iter_mut().skip(n).for_each(|s| *s = 0.0);
   }
 
-  /// Nothing buffered but the primed hop of silence.
+  /// Nothing buffered, back to zero-latency aligned mode.
   pub(crate) fn clear(&mut self) {
     self.buf.clear();
-    self.buf.resize(self.hop, 0.0);
+    self.buffered = false;
   }
 }
 
@@ -89,13 +121,14 @@ impl FrameOutput {
 mod tests {
   use super::*;
 
-  /// Any block size gets as many samples out as it put in, one hop later.
+  /// Unaligned blocks switch once to one primed hop and keep length exact.
   #[test]
   fn test_frames_keep_length_and_delay_one_hop() {
     let (mut input, mut output) = (FrameInput::new(4, 4), FrameOutput::new(4));
     let signal: Vec<f32> = (1..=20).map(|i| i as f32).collect();
     let mut out = Vec::new();
     for block in signal.chunks(3) {
+      output.begin_block(block.len(), input.pending());
       input.push(block);
       while let Some(frame) = input.window() {
         output.extend(frame.iter().copied());
@@ -105,9 +138,61 @@ mod tests {
       output.drain_into(&mut done);
       out.extend(done);
     }
+    assert!(output.is_buffered());
     assert_eq!(out.len(), signal.len());
     assert_eq!(&out[..4], &[0.0; 4]);
     assert_eq!(&out[4..], &signal[..16]);
+  }
+
+  /// Blocks that are multiples of `hop` add zero FIFO latency.
+  #[test]
+  fn test_aligned_blocks_add_zero_delay() {
+    let (mut input, mut output) = (FrameInput::new(8, 4), FrameOutput::new(4));
+    let signal: Vec<f32> = (1..=24).map(|i| i as f32).collect();
+    let mut out = Vec::new();
+    for block in [4usize, 8, 0, 4, 8].into_iter() {
+      let start = out.len();
+      let chunk = &signal[start..start + block];
+      output.begin_block(chunk.len(), input.pending());
+      input.push(chunk);
+      while let Some(frame) = input.window() {
+        output.extend(frame[4..].iter().copied());
+        input.advance();
+      }
+      let mut done = vec![-1.0; chunk.len()];
+      output.drain_into(&mut done);
+      out.extend(done);
+    }
+    assert!(!output.is_buffered());
+    assert_eq!(out, signal);
+  }
+
+  /// Starting aligned (0 lag) and hitting an odd block mid-stream adds one hop once and never drops samples.
+  #[test]
+  fn test_mid_stream_odd_block_switches_to_buffered_once() {
+    let (mut input, mut output) = (FrameInput::new(4, 4), FrameOutput::new(4));
+    let signal: Vec<f32> = (1..=20).map(|i| i as f32).collect();
+    let mut out = Vec::new();
+    let mut pos = 0;
+    for len in [4usize, 4, 3, 4, 5] {
+      let chunk = &signal[pos..pos + len];
+      pos += len;
+      output.begin_block(chunk.len(), input.pending());
+      input.push(chunk);
+      while let Some(frame) = input.window() {
+        output.extend(frame.iter().copied());
+        input.advance();
+      }
+      let mut done = vec![-1.0; len];
+      output.drain_into(&mut done);
+      out.extend(done);
+    }
+    assert!(output.is_buffered());
+    assert_eq!(out.len(), signal.len());
+    // First 8 samples (two aligned 4-sample blocks) pass with 0 lag; the 3-sample block inserts 4 zeros.
+    assert_eq!(&out[..8], &signal[..8]);
+    assert_eq!(&out[8..12], &[0.0; 4]);
+    assert_eq!(&out[12..], &signal[8..16]);
   }
 
   /// A window longer than the hop starts with the last one's tail, zeros at the start.

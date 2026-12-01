@@ -31,15 +31,16 @@ static MODEL_ONNX: &[u8] = include_bytes!("../models/dpdfnet2_48khz_hr.onnx");
 const WIN: usize = 960;
 pub const HOP: usize = 480;
 const BINS: usize = WIN / 2 + 1;
-/// The enhanced spectrum of frame t belongs to input frame t - 4 (measured: total delay
-/// 2880 samples = 480 priming + 480 STFT overlap + 4 hops). The dry signal for the strength
-/// blend is delayed by the same 4 hops, else it would comb-filter.
+/// The enhanced spectrum of frame t belongs to input frame t - 4 (measured: 2400 samples =
+/// 480 STFT overlap + 4 hops on whole 480-sample blocks; an unaligned block adds one primed hop
+/// of 480 = 2880). The dry signal for the strength blend is delayed by the same 4 hops, else it
+/// would comb-filter.
 /// The STFT overlap is the HOP zeros `in_buf` starts with, so a frame runs as soon as one hop
-/// arrives, like DeepFilterNet 3. Waiting for a full window instead made the delay depend on
-/// the block size (2400 at 480-frame blocks, 2880 at 441), and the gate trusts the constant.
+/// arrives, like DeepFilterNet 3. Waiting for a full window instead would add another hop on
+/// unaligned blocks, whereas `FrameOutput` already tracks the +1 hop for both paths together.
 const LOOKAHEAD_HOPS: usize = 4;
-/// Added latency, 48 kHz samples (checked in `test_measured_latency_matches_constants`).
-pub const LATENCY_SAMPLES: usize = HOP + (WIN - HOP) + LOOKAHEAD_HOPS * HOP;
+/// Added latency on whole 480-sample blocks, 48 kHz samples (`test_measured_latency_matches_constants`).
+pub const LATENCY_SAMPLES: usize = (WIN - HOP) + LOOKAHEAD_HOPS * HOP;
 
 pub struct DpdfEngine {
   /// One run state for the engine's lifetime: `plan.run()` would build a fresh one per 10 ms
@@ -71,8 +72,10 @@ impl DpdfEngine {
   }
 
   /// Process samples in place; `atten_lim` = share of the dry signal mixed back in (None = full
-  /// suppression). Output length == input length (one primed hop absorbs any block size).
+  /// suppression). Output length == input length (whole 480-sample blocks add no FIFO lag; an
+  /// unaligned block switches once to one primed hop).
   pub fn process(&mut self, samples: &mut [f32], atten_lim: Option<f32>) {
+    self.output.begin_block(samples.len(), self.input.pending());
     self.input.push(samples);
     let mut hop = [0.0f32; HOP];
     while self.input.window().is_some() {
@@ -127,6 +130,11 @@ impl DpdfEngine {
     self.dry.clear();
     self.dry.resize(LOOKAHEAD_HOPS * HOP, 0.0);
     self.output.clear();
+  }
+
+  /// Match a buffered stand-in when waking mid-stream on an unaligned host.
+  pub fn prime(&mut self) {
+    self.output.prime();
   }
 
   /// Parses the embedded ONNX model up to the decluttered typed graph, plus the initial state.
