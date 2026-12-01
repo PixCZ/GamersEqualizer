@@ -1,5 +1,5 @@
 //! Neural noise suppression: RNNoise (nnnoiseless, light), DeepFilterNet 3 (higher quality,
-//! ~2 % of a core) or DPDFNet-2 (best on soft speech, ~11 %, see `dpdfnet`). The heavy models
+//! ~2 % of a core) or DPDFNet-2 (strongest suppression, ~7 %, see `dpdfnet`). The heavy models
 //! load on first selection (DFN3 ~80 ms, DPDFNet ~120 ms) and then stay in memory. The stream
 //! loads its selected model before audio starts (`set_model`); a live switch (`request_model`)
 //! loads on a short-lived thread while RNNoise keeps running, so the audio thread never stalls.
@@ -54,7 +54,7 @@ const GATE_FLOOR_DB: f32 = -12.0;
 /// The floor goes up to this much further down while the leveler boosts (`set_gate_floor_extra_db`),
 /// so the noise in pauses doesn't rise with the leveler's gain.
 const GATE_FLOOR_EXTRA_MAX_DB: f32 = 12.0;
-/// Most the input may be raised for DeepFilterNet (see `AiVoiceIsolator::set_pre_gain_db`).
+/// Most the input may be raised for heavy models (DFN3 and DPDFNet; see `set_pre_gain_db`).
 const DF_PRE_GAIN_MAX_DB: f32 = 24.0;
 /// Shared-memory gate value at or below this = gate off; anything above = automatic gate.
 /// (The setting used to be a level threshold; the gate no longer has one.)
@@ -168,7 +168,7 @@ pub struct DenoiseDebug {
   pub gate_gain: f32,
   pub gate_hold_left: usize,
   pub gate_floor: f32,
-  /// Linear DeepFilterNet pre-gain (1.0 = none).
+  /// Linear heavy-model pre-gain (DFN3 and DPDFNet; 1.0 = none).
   pub df_pre_gain: f32,
   pub rescue_mix: f32,
   pub rescue_hold_left: usize,
@@ -189,7 +189,7 @@ pub struct AiVoiceIsolator {
   selected: DenoiseModel,
   active: DenoiseModel,
   strength: f32, // 0.0 to 1.0
-  /// Linear gain DeepFilterNet gets on its input and gives back on its output (1.0 = none).
+  /// Linear gain the heavy models (DFN3 and DPDFNet) get on input and give back on output (1.0 = none).
   df_pre_gain: f32,
   gate: NoiseGate,
   /// Speech on the raw input (the leveler; the gate, a model latency ahead of the output). Fed by
@@ -200,7 +200,7 @@ pub struct AiVoiceIsolator {
   /// on soft syllables fell from ~0.95 to <0.1 and the gate cut 18-31 % of them).
   vad_out: VoiceHysteresis,
   /// RNNoise run only for its voice probability: on the raw input while a heavy model is selected,
-  /// asleep or not (RNNoise 0.2, Full; ~10x the 2017 pass, ~2.8 % of a core). Its probability describes the
+  /// asleep or not (RNNoise 0.2, Full; ~3.5x the 2017 pass, ~0.5 % of a core). Its probability describes the
   /// frame before the one just fed (one frame of network lookahead), so it reports 10 ms later
   /// than the 2017 detector did; it still leads the heavy model's output by that model's
   /// latency - 10 ms (DFN3 20 ms, DPDFNet 40 ms) plus the lookahead, so the output latency does
@@ -346,7 +346,7 @@ impl AiVoiceIsolator {
   }
 
   pub fn set_strength(&mut self, strength: f32) {
-    self.strength = strength.clamp(0.0, 1.0);
+    self.strength = if strength.is_finite() { strength.clamp(0.0, 1.0) } else { 0.0 };
   }
 
   /// Shared-memory gate setting: at or below `GATE_OFF_DB` = off, at or above
@@ -375,13 +375,11 @@ impl AiVoiceIsolator {
   /// Closed gate `extra_db` (0..=`GATE_FLOOR_EXTRA_MAX_DB`) under `GATE_FLOOR_DB`: the leveler's
   /// boost after the gate, so pauses stay where they were without it. Takes effect at once (the
   /// gate gain glides to the new floor).
-  /// DeepFilterNet cuts a voice that reaches it too quiet: a mic at -54 dBFS voice level lost
-  /// 45.6 dB (the 2026-11-09 capture, replayed offline), +4 dB on the input 16.6 dB, +10 dB
-  /// 1.4 dB; the same voice at -47.5 dBFS passes untouched, so the cliff is a few dB wide.
-  /// RNNoise and DPDFNet pass the quiet voice (-0.7 / -1.8 dB). So the leveler's boost (the
-  /// voice is quiet exactly when it is large) is applied to DeepFilterNet's input and removed
-  /// from its output: the model sees the voice at a normal level, everything else sees it as
-  /// before. The leveler follows it a block late (its gain moves in ~100 ms).
+  /// Both heavy models lose quiet voices below their internal floor: DeepFilterNet drops a -54 dBFS
+  /// mic by 45 dB, and DPDFNet crushes quiet whisper under room noise by 37-43 dB at -12/-24 dB
+  /// input level. So the leveler's boost (large exactly when the voice is quiet) is applied to the
+  /// heavy model's input and removed from its output: the model sees a normal level while everything
+  /// else sees it as before. The leveler follows it a block late (its gain moves in ~100 ms).
   pub fn set_pre_gain_db(&mut self, db: f32) {
     let db = if db.is_finite() { db.clamp(0.0, DF_PRE_GAIN_MAX_DB) } else { 0.0 };
     self.df_pre_gain = 10f32.powf(db / 20.0);
@@ -538,7 +536,7 @@ impl AiVoiceIsolator {
     }
 
     if self.strength <= 0.001 {
-      // Audio passes untouched, but a detector (`in_net`, ~2.8 % of a core) keeps running while
+      // Audio passes untouched, but a detector (`in_net`, ~0.5 % of a core) keeps running while
       // someone listens: the leveler and the automatic input gain learn only from speech it hears.
       self.bypassed = true;
       if !self.voice_wanted {
@@ -726,7 +724,9 @@ impl AiVoiceIsolator {
     if heavy_on {
       match (active, deepfilter.as_mut(), dpdfnet.as_mut()) {
         (DenoiseModel::DeepFilterNet, Some(df), _) => df.process(samples, strength, *df_pre_gain),
-        (DenoiseModel::DpdfNet, _, Some(dp)) => dp.process(samples, atten_lim(strength)),
+        (DenoiseModel::DpdfNet, _, Some(dp)) => {
+          dp.process_with(samples, atten_lim(strength), *df_pre_gain, dpdf_tail_alpha(strength))
+        }
         _ => {}
       }
       let muted = (*mute_left).min(n);
@@ -1017,6 +1017,12 @@ fn atten_lim(strength: f32) -> Option<f32> {
     let db = DF_MIN_ATTEN_DB + strength * (DF_MAX_ATTEN_DB - DF_MIN_ATTEN_DB);
     Some(10f32.powf(-db / 20.0))
   }
+}
+
+/// DPDFNet pre-OLA tail-recovery exponent: 0.70 at default strength (<= 0.75), tapering linearly to
+/// 1.0 (off) at 1.0 so maximum strength runs raw unboosted DPDFNet.
+fn dpdf_tail_alpha(strength: f32) -> f32 {
+  (1.0 - (1.0 - strength) * 1.2).clamp(0.70, 1.0)
 }
 
 fn lookahead_samples(model: DenoiseModel) -> usize {

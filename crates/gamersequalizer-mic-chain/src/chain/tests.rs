@@ -303,7 +303,9 @@ fn test_gamer_chain_with_dpdfnet_output_and_word_onsets_stay_the_same() {
   // G2 (2026-12-01): lazy `FrameOutput` cuts DPDFNet latency 60 -> 50 ms on 480-sample blocks,
   // shifting output 10 ms earlier across each 1 s boundary; all 7 word onset cuts stay within
   // [-2.0, +3.9] dB.
-  gamer_chain(DenoiseModel::DpdfNet, [3.8161e-5, 59.259, 32.072, 48.098, 99.105, 178.67, 54.821, 53.619]);
+  // G3 (2026-12-01): DPDFNet receives `df_pre_gain` and pre-OLA speech-band tail recovery
+  // (`tail_alpha` 0.70, `TAIL_KNEE` 0.08); all 7 word onset cuts stay within [-2.0, +3.8] dB.
+  gamer_chain(DenoiseModel::DpdfNet, [3.8288e-5, 58.785, 40.519, 45.423, 94.677, 174.22, 60.699, 62.410]);
 }
 
 const GAMER_SECONDS: usize = 8;

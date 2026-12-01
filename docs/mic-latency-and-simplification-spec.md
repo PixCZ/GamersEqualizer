@@ -1,5 +1,9 @@
 # Snížení latence a zjednodušení mikrofonního řetězce: zadání k postupnému ověření
 
+> **Stav (2026-12-01, dokončeno):** Úkol **A** přijat (Milestone 76), Úkol **B** zamítnut (ponecháno `25 / 15 / 10 ms`),
+> Úkol **C** zamítnut (ponechán `Model::Full`), Úkol **D** přijat (Milestone 77), Úkol **E** zrušen.
+> Kompletní naměřené výsledky jsou v `DEVLOG.md`.
+
 Navazuje na větev `perf/mic-latency-and-dsp` (základní commit se 4 již ověřenými optimalizacemi:
 explicitní AVX-512 / AVX2 FMA v `FastGruSeq64`, ISA-citlivý práh `m >= 32` pro `f16_weights`,
 `realfft` + recyklace vstupního tenzoru v DPDFNetu a `sqrt` místo `hypot` v `silero_vad`).
@@ -26,13 +30,13 @@ zarovnané Markdown tabulky, na konci každého ponechaného kroku celá brána
      (`git checkout -- ...`), zapiš naměřená čísla do `DEVLOG.md` jako vyřazenou hypotézu a pokračuj dál.
 3. **Závislosti a pořadí:**
 
-| Pořadí | Úkol | Závisí na | Hlavní cíl                                                         |
-| ------ | ---- | --------- | ------------------------------------------------------------------ |
-| 1      | A    | základ    | -10 ms latence zdarma na všech 3 denoiserech (lazy `FrameOutput`)  |
-| 2      | B    | A         | Ověřit lookahead brány u DFN3 (-15 ms) a DPDFNet (-10 ms) po A     |
-| 3      | C    | nezávislý | Otestovat `in_net` na `rnnoise2::Model::Little` (-31 % CPU, DLL)   |
-| 4      | D    | nezávislý | Přeladit DPDFNet po Milestone 74 (koncovky slov a tiché slabiky)   |
-| 5      | E    | nezávislý | Rozhodnout a případně omezit `Sleep` / `Takeover` jen na DPDFNet   |
+| Pořadí | Úkol | Závisí na | Stav     | Hlavní cíl                                                         |
+| ------ | ---- | --------- | -------- | ------------------------------------------------------------------ |
+| 1      | A    | základ    | Přijat   | -10 ms latence zdarma na všech 3 denoiserech (lazy `FrameOutput`)  |
+| 2      | B    | A         | Zamítnut | Ověřit lookahead brány u DFN3 (-15 ms) a DPDFNet (-10 ms) po A     |
+| 3      | C    | nezávislý | Zamítnut | Otestovat `in_net` na `rnnoise2::Model::Little` (-31 % CPU, DLL)   |
+| 4      | D    | nezávislý | Přijat   | Přeladit DPDFNet po Milestone 74 (koncovky slov a tiché slabiky)   |
+| 5      | E    | nezávislý | Zrušen   | Rozhodnout a případně omezit `Sleep` / `Takeover` jen na DPDFNet   |
 
 ---
 
@@ -40,20 +44,20 @@ zarovnané Markdown tabulky, na konci každého ponechaného kroku celá brána
 
 Naměřeno v `--release` po základních optimalizacích 1–4:
 
-| Metrika                                               | Baseline (`perf/mic-latency-and-dsp`)       |
-| ----------------------------------------------------- | ------------------------------------------- |
-| `cpu_breakdown_report` (AVX-512 f16): RNNoise / `in_net` / `out_net` / Silero | `0.26 / 0.51 / 0.15 / 0.10 %` |
-| `cpu_breakdown_report` (AVX-512 f16): DFN3 sám / celý řeč / celý klávesy | `1.64 / 2.79 / 2.53 %` |
-| `cpu_breakdown_report` (AVX-512 f16): DPDFNet sám / celý řeč / celý klávesy | `6.68 / 7.79 / 7.68 %` |
-| `cpu_breakdown_report` (AVX2 f16): DFN3 sám / DPDFNet sám / Silero | `1.85 / 8.03 / 0.09 %` |
-| `dpdfnet::op_profile_report` `opt f16` (AVX-512 / AVX2) | `672.3 µs (6.72 %) / 937.6 µs (9.38 %)` |
-| `private_report` DFN3 auto+la (-20 / -45 / -30 dBFS)  | `0.9/0.4 [27.2] 2.93/2.50` \| `2.4/1.4 [20.0] 2.96/2.61` \| `5.2/1.4 [21.3] 2.94/2.23` |
-| `private_report` DPDFNet auto+la (-20 / -45 / -30)    | `2.1/0.0 [50.3] 2.87/2.63` \| `3.0/0.0 [53.4] 3.00/2.68` \| `11.3/0.4 [48.4] 2.66/2.39` |
-| `private_report` RNNoise auto+la (-20 / -45 / -30)    | `0.3/0.0 [14.0] 3.18/2.06` \| `0.3/0.0 [13.6] 3.07/2.41` \| `0.9/0.0 [12.1] 2.89/1.90` |
-| `private_report` keys only -20 dBFS (auto+la)         | DFN3 `1.2 %`, DPDFNet `0.0 %`, RNNoise `0.6 %` |
-| `near_pause_report` (pauses / > 6 dB / > 15 dB / tails) | DFN3 `21.3 / 7.8 / 3.4 / 21.6 %` \| DPDFNet `48.4 / 11.5 / 6.2 / 71.7 %` \| RNNoise `12.1 / 2.8 / 0.5 / 1.0 %` |
-| `whisper_gate_report` (whisper under closed gate, Silero on) | DFN3 `2 %`, DPDFNet `2 %`, RNNoise `2 %`; keys `100 %` |
-| `leveler_report` gain at 84 s (0 dB vstup)            | RNNoise `+7.1`, DFN3 `+7.1`, DPDFNet `+7.4 dB` |
+| Metrika                                                                       | Baseline (`perf/mic-latency-and-dsp`)                                                   |
+| ----------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| `cpu_breakdown_report` (AVX-512 f16): RNNoise / `in_net` / `out_net` / Silero | `0.26 / 0.51 / 0.15 / 0.10 %`                                                           |
+| `cpu_breakdown_report` (AVX-512 f16): DFN3 sám / celý řeč / celý klávesy      | `1.64 / 2.79 / 2.53 %`                                                                  |
+| `cpu_breakdown_report` (AVX-512 f16): DPDFNet sám / celý řeč / celý klávesy   | `6.68 / 7.79 / 7.68 %`                                                                  |
+| `cpu_breakdown_report` (AVX2 f16): DFN3 sám / DPDFNet sám / Silero            | `1.85 / 8.03 / 0.09 %`                                                                  |
+| `dpdfnet::op_profile_report` `opt f16` (AVX-512 / AVX2)                       | `672.3 µs (6.72 %) / 937.6 µs (9.38 %)`                                                 |
+| `private_report` DFN3 auto+la (-20 / -45 / -30 dBFS)                          | `0.9/0.4 [27.2] 2.93/2.50` \| `2.4/1.4 [20.0] 2.96/2.61` \| `5.2/1.4 [21.3] 2.94/2.23`  |
+| `private_report` DPDFNet auto+la (-20 / -45 / -30)                            | `2.1/0.0 [50.3] 2.87/2.63` \| `3.0/0.0 [53.4] 3.00/2.68` \| `11.3/0.4 [48.4] 2.66/2.39` |
+| `private_report` RNNoise auto+la (-20 / -45 / -30)                            | `0.3/0.0 [14.0] 3.18/2.06` \| `0.3/0.0 [13.6] 3.07/2.41` \| `0.9/0.0 [12.1] 2.89/1.90`  |
+| `private_report` keys only -20 dBFS (auto+la)                                 | DFN3 `1.2 %`, DPDFNet `0.0 %`, RNNoise `0.6 %`                                          |
+| `near_pause_report` (pauses / > 6 dB / > 15 dB / tails)                       | DFN3 `21.3 / 7.8 / 3.4 / 21.6 %` \| DPDFNet `48.4 / 11.5 / 6.2 / 71.7 %` \| RNNoise `12.1 / 2.8 / 0.5 / 1.0 %` |
+| `whisper_gate_report` (whisper under closed gate, Silero on)                  | DFN3 `2 %`, DPDFNet `2 %`, RNNoise `2 %`; keys `100 %`                                  |
+| `leveler_report` gain at 84 s (0 dB vstup)                                    | RNNoise `+7.1`, DFN3 `+7.1`, DPDFNet `+7.4 dB`                                          |
 
 ---
 

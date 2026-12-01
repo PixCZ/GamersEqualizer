@@ -4,7 +4,7 @@
 /// The room's noise floor (`note_activity`) is not part of it: a pause doesn't change the room.
 pub(super) struct Sleep {
   /// Heavy model asleep: no speech for `sleep_after` samples, so RNNoise (delayed to the heavy
-  /// model's latency) covers the pause and the heavy model stops (DFN3 ~3 %, DPDFNet ~10 % of a
+  /// model's latency) covers the pause and the heavy model stops (DFN3 ~2-3 %, DPDFNet ~7-8 % of a
   /// core). Speech on RNNoise's own detector wakes it.
   pub(super) asleep: bool,
   /// Both run while one takes over from the other (see `Takeover`).

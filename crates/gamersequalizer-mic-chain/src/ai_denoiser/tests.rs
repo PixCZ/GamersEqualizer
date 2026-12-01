@@ -1136,7 +1136,7 @@ fn in_net_probs(x: &[f32]) -> Vec<f32> {
 #[test]
 fn test_heavy_models_keep_a_quiet_voice_with_pre_gain() {
   let quiet = scale_to_db(&read_wav_48k("speech_clean.wav"), -58.0);
-  // The pre-gain applies to DFN3 only; DPDFNet must keep the quiet voice without it.
+  // Both heavy models receive the leveler's pre-gain so quiet voices stay above their internal floor.
   for model in [DenoiseModel::DeepFilterNet, DenoiseModel::DpdfNet] {
     let kept_db = |pre_gain_db: f32| {
       let mut isolator = AiVoiceIsolator::new();
@@ -1156,6 +1156,67 @@ fn test_heavy_models_keep_a_quiet_voice_with_pre_gain() {
     assert!(with > -6.0, "{model:?}: voice changed by {with:.1} dB with the pre-gain");
     assert!(kept_db(f32::NAN) == without, "{model:?}: NaN counts as no gain");
   }
+}
+
+/// Regression test for Task D: DPDFNet's internal floor crushes a very quiet voice under room
+/// noise (`-84 dBFS` voice over `-98 dBFS` noise) without `pre_gain`, and its pre-OLA tail
+/// recovery at default strength (`0.75`) keeps more soft speech than raw `1.0` without losing
+/// pause suppression.
+#[test]
+fn test_dpdfnet_pre_gain_and_tail_recovery() {
+  let clean = scale_to_db(&read_wav_48k("speech_clean.wav"), -84.0);
+  // Deterministic low-level room hiss at -98 dBFS (LCG, no rand dep).
+  let mut state = 0x1234_5678u32;
+  let mut hiss: Vec<f32> = (0..clean.len())
+    .map(|_| {
+      state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+      ((state >> 8) as f32 / (1u32 << 24) as f32) * 2.0 - 1.0
+    })
+    .collect();
+  hiss = scale_to_db(&hiss, -98.0);
+  let quiet_noisy: Vec<f32> = clean.iter().zip(&hiss).map(|(s, n)| s + n).collect();
+
+  let run_pg = |pre_gain_db: f32| {
+    let mut iso = AiVoiceIsolator::new();
+    iso.set_model(DenoiseModel::DpdfNet);
+    iso.set_gate_threshold_db(GATE_OFF_DB - 1.0);
+    iso.set_pre_gain_db(pre_gain_db);
+    let mut out = quiet_noisy.clone();
+    for block in out.chunks_mut(480) {
+      iso.process_samples(block);
+    }
+    let lead = latency_samples(DenoiseModel::DpdfNet);
+    db(rms(&out[lead..])) - db(rms(&clean[..clean.len() - lead]))
+  };
+  let (with_pg, without_pg) = (run_pg(24.0), run_pg(0.0));
+  assert!(with_pg > -6.0, "DPDFNet with +24 dB pre-gain kept only {with_pg:.1} dB (without: {without_pg:.1} dB)");
+  assert!(
+    with_pg > without_pg + 3.0,
+    "expected +24 dB pre-gain to recover quiet voice over noise: with {with_pg:.1} dB vs without {without_pg:.1} dB"
+  );
+
+  // Tail recovery: default strength (0.75, tail_alpha = 0.70) keeps at least as much soft speech
+  // as raw strength 1.0 (tail_alpha = 1.0) while keeping pause suppression > 35 dB.
+  let (c30, m30) = mix("speech_clean.wav", &KEYBOARD_CLIPS, Some(100.0), -30.0, -10.0);
+  let eval = |strength: f32| {
+    let mut iso = AiVoiceIsolator::new();
+    iso.set_model(DenoiseModel::DpdfNet);
+    iso.set_strength(strength);
+    iso.set_gate_threshold_db(GATE_OFF_DB - 1.0);
+    let mut out = m30.clone();
+    for block in out.chunks_mut(480) {
+      iso.process_samples(block);
+    }
+    measure(&c30, &m30, &out, latency_samples(DenoiseModel::DpdfNet))
+  };
+  let (tuned, raw) = (eval(0.75), eval(1.0));
+  assert!(
+    tuned.soft_dropouts <= raw.soft_dropouts,
+    "tail recovery regressed soft dropouts: 0.75={:.3} vs 1.0={:.3}",
+    tuned.soft_dropouts,
+    raw.soft_dropouts
+  );
+  assert!(tuned.noise_suppression_db > 35.0, "pause suppression dropped to {:.1} dB", tuned.noise_suppression_db);
 }
 
 fn rms(x: &[f32]) -> f32 {
