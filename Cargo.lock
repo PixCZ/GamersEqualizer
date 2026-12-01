@@ -1016,6 +1016,7 @@ dependencies = [
  "log",
  "ndarray",
  "nnnoiseless",
+ "realfft",
  "rnnoise2",
  "rustfft",
  "silero_vad",

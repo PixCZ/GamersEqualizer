@@ -11,8 +11,8 @@ use std::sync::Arc;
 
 use crate::frame_fifo::{FrameInput, FrameOutput};
 
-use rustfft::num_complex::Complex32;
-use rustfft::{Fft, FftPlanner};
+use realfft::num_complex::Complex32;
+use realfft::{ComplexToReal, RealFftPlanner, RealToComplex};
 use tract_onnx_23::prelude::*;
 use tract_onnx_23::tract_core::internal::{
   AxisOp, EvalContext, EvalOp, LaneId, OpState, StaticName, bail, ensure, format_err,
@@ -47,10 +47,13 @@ pub struct DpdfEngine {
   runner: TypedSimpleState,
   init_state: Vec<f32>,
   state: Tensor,
-  fft: Arc<dyn Fft<f32>>,
-  ifft: Arc<dyn Fft<f32>>,
+  /// Reused `[1, 1, BINS, 2]` input tensor (avoids a per-frame allocation when tract drops its ref).
+  input_buf: Arc<Tensor>,
+  r2c: Arc<dyn RealToComplex<f32>>,
+  c2r: Arc<dyn ComplexToReal<f32>>,
   scratch: Vec<Complex32>,
   window: Vec<f32>,
+  time_buf: Vec<f32>,
   spec: Vec<Complex32>,
   /// Sliding analysis window: WIN samples, one every HOP.
   input: FrameInput,
@@ -178,10 +181,10 @@ impl DpdfEngine {
     replace_gru_seq_64(&mut opt)?;
     let plan = opt.into_runnable()?;
 
-    let mut planner = FftPlanner::<f32>::new();
-    let fft = planner.plan_fft_forward(WIN);
-    let ifft = planner.plan_fft_inverse(WIN);
-    let scratch = vec![Complex32::default(); fft.get_inplace_scratch_len().max(ifft.get_inplace_scratch_len())];
+    let mut planner = RealFftPlanner::<f32>::new();
+    let r2c = planner.plan_fft_forward(WIN);
+    let c2r = planner.plan_fft_inverse(WIN);
+    let scratch = vec![Complex32::default(); r2c.get_scratch_len().max(c2r.get_scratch_len())];
     // Vorbis window (upstream `vorbis_window`); its square is power-complementary at 50 %.
     let window = (0..WIN)
       .map(|i| {
@@ -193,11 +196,13 @@ impl DpdfEngine {
       runner: plan.spawn()?,
       state: tensor1(&init_state),
       init_state,
-      fft,
-      ifft,
+      input_buf: Arc::new(Tensor::zero::<f32>(&[1, 1, BINS, 2])?),
+      r2c,
+      c2r,
       scratch,
       window,
-      spec: vec![Complex32::default(); WIN],
+      time_buf: vec![0.0; WIN],
+      spec: vec![Complex32::default(); BINS],
       input: FrameInput::new(WIN, HOP),
       overlap: vec![0.0; WIN],
       dry: VecDeque::new(),
@@ -211,20 +216,23 @@ impl DpdfEngine {
   /// One model step on the input's next window; writes the next HOP finished samples.
   fn run_frame(&mut self, hop: &mut [f32; HOP]) -> TractResult<()> {
     let input = self.input.window().unwrap_or_default();
-    for ((c, x), w) in self.spec.iter_mut().zip(input).zip(&self.window) {
-      *c = Complex32::new(x * w, 0.0);
+    for ((dst, x), w) in self.time_buf.iter_mut().zip(input).zip(&self.window) {
+      *dst = x * w;
     }
-    self.fft.process_with_scratch(&mut self.spec, &mut self.scratch);
+    self
+      .r2c
+      .process_with_scratch(&mut self.time_buf, &mut self.spec, &mut self.scratch)
+      .map_err(|e| format_err!("{e}"))?;
 
-    let mut input = Tensor::zero::<f32>(&[1, 1, BINS, 2])?;
+    let input_tensor = Arc::make_mut(&mut self.input_buf);
     for ([re, im], c) in
-      input.try_as_plain_ram_mut()?.as_slice_mut::<f32>()?.as_chunks_mut::<2>().0.iter_mut().zip(&self.spec)
+      input_tensor.try_as_plain_ram_mut()?.as_slice_mut::<f32>()?.as_chunks_mut::<2>().0.iter_mut().zip(&self.spec)
     {
       *re = c.re;
       *im = c.im;
     }
     let state = std::mem::replace(&mut self.state, tensor0(0f32));
-    let outputs = match self.runner.run(tvec![input.into(), state.into()]) {
+    let outputs = match self.runner.run(tvec![TValue::from_const(Arc::clone(&self.input_buf)), state.into()]) {
       Ok(o) => o,
       Err(e) => {
         self.state = tensor1(&self.init_state); // the state moved into the failed run
@@ -238,21 +246,27 @@ impl DpdfEngine {
     };
     self.state = state_out.into_tensor();
 
-    // Inverse real FFT: the model's 481 bins, then the conjugate-symmetric upper half.
     let spec_e = spec_e.into_tensor();
     let e = spec_e.try_as_plain_ram()?;
     let e = e.as_slice::<f32>()?;
-    let (lo, hi) = self.spec.split_at_mut(BINS);
-    for (c, [re, im]) in lo.iter_mut().zip(e.as_chunks::<2>().0) {
+    for (c, [re, im]) in self.spec.iter_mut().zip(e.as_chunks::<2>().0) {
       *c = Complex32::new(*re, *im);
     }
-    for (c, mirror) in hi.iter_mut().zip(lo.iter().skip(1).take(WIN - BINS).rev()) {
-      *c = mirror.conj();
+    // Real iFFT requires purely real DC and Nyquist bins; imaginary parts there only affected
+    // the discarded imaginary time output of the complex iFFT.
+    if let Some(dc) = self.spec.first_mut() {
+      dc.im = 0.0;
     }
-    self.ifft.process_with_scratch(&mut self.spec, &mut self.scratch);
+    if let Some(nyq) = self.spec.last_mut() {
+      nyq.im = 0.0;
+    }
+    self
+      .c2r
+      .process_with_scratch(&mut self.spec, &mut self.time_buf, &mut self.scratch)
+      .map_err(|e| format_err!("{e}"))?;
     let scale = 1.0 / WIN as f32;
-    for ((o, c), w) in self.overlap.iter_mut().zip(&self.spec).zip(&self.window) {
-      *o += c.re * scale * w;
+    for ((o, &x), w) in self.overlap.iter_mut().zip(&self.time_buf).zip(&self.window) {
+      *o += x * scale * w;
     }
     for (h, o) in hop.iter_mut().zip(&self.overlap) {
       *h = *o;
@@ -366,7 +380,7 @@ fn normalize_const_strides(model: &mut TypedModel) -> TractResult<()> {
 fn replace_gru_seq_64(model: &mut TypedModel) -> TractResult<()> {
   let no_avx512 = std::env::var("TRACT_CPU_ISA").is_ok_and(|v| v.contains("-avx512f"));
   #[cfg(target_arch = "x86_64")]
-  let use_avx512 = !no_avx512 && is_x86_feature_detected!("avx512f");
+  let use_avx512 = !no_avx512 && is_x86_feature_detected!("avx512f") && is_x86_feature_detected!("fma");
   #[cfg(target_arch = "x86_64")]
   let use_avx2 = is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma");
   #[cfg(not(target_arch = "x86_64"))]
@@ -480,28 +494,56 @@ struct FastGruSeq64State {
 }
 
 #[inline(always)]
-fn matvec_64x64_add_body(r_t: &[[f32; 64]; 64], h: &[f32; 64], out: &mut [f32; 64]) {
+fn matvec_64x64_add_scalar(r_t: &[[f32; 64]; 64], h: &[f32; 64], out: &mut [f32; 64]) {
+  let mut acc = *out;
   for (row, &hk) in r_t.iter().zip(h.iter()) {
-    for (o, &w) in out.iter_mut().zip(row.iter()) {
+    for (o, &w) in acc.iter_mut().zip(row.iter()) {
       *o += hk * w;
+    }
+  }
+  *out = acc;
+}
+
+/// `out[g] += r_blocks[g]^T * h` for the 3 gates using 4 ZMM accumulators per gate (zero spills,
+/// single sequential weight stream per gate to avoid 16 KB aliasing across gates).
+///
+/// # Safety
+///
+/// The CPU must support `avx512f` and `fma` (checked with `is_x86_feature_detected!` in `replace_gru_seq_64`).
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx512f,fma")]
+unsafe fn matvec_3x64x64_avx512(r_blocks: &[[[f32; 64]; 64]; 3], h: &[f32; 64], out: &mut [[f32; 64]; 3]) {
+  use std::arch::x86_64::{_mm512_fmadd_ps, _mm512_loadu_ps, _mm512_set1_ps, _mm512_storeu_ps};
+
+  for (block, acc) in r_blocks.iter().zip(out.iter_mut()) {
+    // SAFETY: `acc` is `[f32; 64]`, so 4 unaligned 16-float loads at 0, 16, 32, 48 are in bounds.
+    let (mut a0, mut a1, mut a2, mut a3) = unsafe {
+      let p = acc.as_ptr();
+      (_mm512_loadu_ps(p), _mm512_loadu_ps(p.add(16)), _mm512_loadu_ps(p.add(32)), _mm512_loadu_ps(p.add(48)))
+    };
+    for (row, &hk) in block.iter().zip(h.iter()) {
+      let vh = _mm512_set1_ps(hk);
+      // SAFETY: `row` is `[f32; 64]`, so 4 unaligned 16-float loads at 0, 16, 32, 48 are in bounds.
+      unsafe {
+        let w = row.as_ptr();
+        a0 = _mm512_fmadd_ps(vh, _mm512_loadu_ps(w), a0);
+        a1 = _mm512_fmadd_ps(vh, _mm512_loadu_ps(w.add(16)), a1);
+        a2 = _mm512_fmadd_ps(vh, _mm512_loadu_ps(w.add(32)), a2);
+        a3 = _mm512_fmadd_ps(vh, _mm512_loadu_ps(w.add(48)), a3);
+      }
+    }
+    // SAFETY: `acc` is `[f32; 64]`, so 4 unaligned 16-float stores at 0, 16, 32, 48 are in bounds.
+    unsafe {
+      let p = acc.as_mut_ptr();
+      _mm512_storeu_ps(p, a0);
+      _mm512_storeu_ps(p.add(16), a1);
+      _mm512_storeu_ps(p.add(32), a2);
+      _mm512_storeu_ps(p.add(48), a3);
     }
   }
 }
 
-/// `out[g] += r_blocks[g]^T * h` for the 3 gates, compiled for `avx512f`.
-///
-/// # Safety
-///
-/// The CPU must support `avx512f` (checked with `is_x86_feature_detected!` in `replace_gru_seq_64`).
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx512f")]
-unsafe fn matvec_3x64x64_avx512(r_blocks: &[[[f32; 64]; 64]; 3], h: &[f32; 64], out: &mut [[f32; 64]; 3]) {
-  for (block, acc) in r_blocks.iter().zip(out.iter_mut()) {
-    matvec_64x64_add_body(block, h, acc);
-  }
-}
-
-/// `out[g] += r_blocks[g]^T * h` for the 3 gates, compiled for `avx2` and `fma`.
+/// `out[g] += r_blocks[g]^T * h` for the 3 gates using 8 YMM accumulators per gate (zero spills).
 ///
 /// # Safety
 ///
@@ -509,8 +551,50 @@ unsafe fn matvec_3x64x64_avx512(r_blocks: &[[[f32; 64]; 64]; 3], h: &[f32; 64], 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,fma")]
 unsafe fn matvec_3x64x64_avx2(r_blocks: &[[[f32; 64]; 64]; 3], h: &[f32; 64], out: &mut [[f32; 64]; 3]) {
+  use std::arch::x86_64::{_mm256_fmadd_ps, _mm256_loadu_ps, _mm256_set1_ps, _mm256_storeu_ps};
+
   for (block, acc) in r_blocks.iter().zip(out.iter_mut()) {
-    matvec_64x64_add_body(block, h, acc);
+    // SAFETY: `acc` is `[f32; 64]`, so 8 unaligned 8-float loads at 0..56 are in bounds.
+    let (mut a0, mut a1, mut a2, mut a3, mut a4, mut a5, mut a6, mut a7) = unsafe {
+      let p = acc.as_ptr();
+      (
+        _mm256_loadu_ps(p),
+        _mm256_loadu_ps(p.add(8)),
+        _mm256_loadu_ps(p.add(16)),
+        _mm256_loadu_ps(p.add(24)),
+        _mm256_loadu_ps(p.add(32)),
+        _mm256_loadu_ps(p.add(40)),
+        _mm256_loadu_ps(p.add(48)),
+        _mm256_loadu_ps(p.add(56)),
+      )
+    };
+    for (row, &hk) in block.iter().zip(h.iter()) {
+      let vh = _mm256_set1_ps(hk);
+      // SAFETY: `row` is `[f32; 64]`, so 8 unaligned 8-float loads at 0..56 are in bounds.
+      unsafe {
+        let w = row.as_ptr();
+        a0 = _mm256_fmadd_ps(vh, _mm256_loadu_ps(w), a0);
+        a1 = _mm256_fmadd_ps(vh, _mm256_loadu_ps(w.add(8)), a1);
+        a2 = _mm256_fmadd_ps(vh, _mm256_loadu_ps(w.add(16)), a2);
+        a3 = _mm256_fmadd_ps(vh, _mm256_loadu_ps(w.add(24)), a3);
+        a4 = _mm256_fmadd_ps(vh, _mm256_loadu_ps(w.add(32)), a4);
+        a5 = _mm256_fmadd_ps(vh, _mm256_loadu_ps(w.add(40)), a5);
+        a6 = _mm256_fmadd_ps(vh, _mm256_loadu_ps(w.add(48)), a6);
+        a7 = _mm256_fmadd_ps(vh, _mm256_loadu_ps(w.add(56)), a7);
+      }
+    }
+    // SAFETY: `acc` is `[f32; 64]`, so 8 unaligned 8-float stores at 0..56 are in bounds.
+    unsafe {
+      let p = acc.as_mut_ptr();
+      _mm256_storeu_ps(p, a0);
+      _mm256_storeu_ps(p.add(8), a1);
+      _mm256_storeu_ps(p.add(16), a2);
+      _mm256_storeu_ps(p.add(24), a3);
+      _mm256_storeu_ps(p.add(32), a4);
+      _mm256_storeu_ps(p.add(40), a5);
+      _mm256_storeu_ps(p.add(48), a6);
+      _mm256_storeu_ps(p.add(56), a7);
+    }
   }
 }
 
@@ -561,19 +645,19 @@ impl OpState for FastGruSeq64State {
         let mut rh = op.rb;
         #[cfg(target_arch = "x86_64")]
         if op.use_avx512 {
-          // SAFETY: `use_avx512` is set only when `is_x86_feature_detected!("avx512f")` is true.
+          // SAFETY: `use_avx512` is set only when `avx512f` and `fma` are detected.
           unsafe { matvec_3x64x64_avx512(&op.r_blocks, &ht, &mut rh) };
         } else if op.use_avx2 {
           // SAFETY: `use_avx2` is set only when `avx2` and `fma` are detected.
           unsafe { matvec_3x64x64_avx2(&op.r_blocks, &ht, &mut rh) };
         } else {
           for (block, acc) in op.r_blocks.iter().zip(rh.iter_mut()) {
-            matvec_64x64_add_body(block, &ht, acc);
+            matvec_64x64_add_scalar(block, &ht, acc);
           }
         }
         #[cfg(not(target_arch = "x86_64"))]
         for (block, acc) in op.r_blocks.iter().zip(rh.iter_mut()) {
-          matvec_64x64_add_body(block, &ht, acc);
+          matvec_64x64_add_scalar(block, &ht, acc);
         }
 
         let Some(xw_t) = xw.get(t * 192..(t + 1) * 192) else {
@@ -779,27 +863,65 @@ mod tests {
     let names = ["stock f32", "stock f16", "opt f32", "opt f16"];
     let mut states =
       [build_state(false, false), build_state(true, false), build_state(false, true), build_state(true, true)];
-    let spec_in: TValue = Tensor::zero::<f32>(&[1, 1, BINS, 2]).unwrap().into();
-    let state_in: TValue = tensor1(&init_state).into();
+
+    // Real speech spectra from speech_clean.wav (digital zeros are ~50-100 us slower in DPDFNet).
+    let mut reader =
+      hound::WavReader::open(concat!(env!("CARGO_MANIFEST_DIR"), "/../../test_data/denoise/speech_clean.wav")).unwrap();
+    let speech: Vec<f32> = reader.samples::<i16>().take(2 * 48_000).map(|s| s.unwrap() as f32 / 32768.0).collect();
+    let mut planner = RealFftPlanner::<f32>::new();
+    let r2c = planner.plan_fft_forward(WIN);
+    let mut scratch = vec![Complex32::default(); r2c.get_scratch_len()];
+    let window: Vec<f32> = (0..WIN)
+      .map(|i| {
+        let s = (0.5 * PI * (i as f32 + 0.5) / (WIN as f32 / 2.0)).sin();
+        (0.5 * PI * s * s).sin()
+      })
+      .collect();
+    let mut time_buf = vec![0.0f32; WIN];
+    let mut spec = vec![Complex32::default(); BINS];
+    let mut frames: Vec<TValue> = Vec::new();
+    let mut offset = 0;
+    while offset + WIN <= speech.len() {
+      for ((dst, &x), &w) in time_buf.iter_mut().zip(&speech[offset..offset + WIN]).zip(&window) {
+        *dst = x * w;
+      }
+      r2c.process_with_scratch(&mut time_buf, &mut spec, &mut scratch).unwrap();
+      let mut t = Tensor::zero::<f32>(&[1, 1, BINS, 2]).unwrap();
+      for ([re, im], c) in
+        t.try_as_plain_ram_mut().unwrap().as_slice_mut::<f32>().unwrap().as_chunks_mut::<2>().0.iter_mut().zip(&spec)
+      {
+        *re = c.re;
+        *im = c.im;
+      }
+      frames.push(t.into());
+      offset += HOP;
+    }
+    let state_init: TValue = tensor1(&init_state).into();
 
     // Settle boost clock before timed rounds.
-    for _ in 0..100 {
-      let out = states[0].run(tvec![spec_in.clone(), state_in.clone()]).unwrap();
-      std::hint::black_box(out);
+    let mut settle_state = state_init.clone();
+    for i in 0..100 {
+      let out = states[0].run(tvec![frames[i % frames.len()].clone(), settle_state]).unwrap();
+      settle_state = out[1].clone();
+      std::hint::black_box(&out[0]);
     }
 
-    // Raw runner.run (median across rounds, interleaved).
+    // Raw runner.run (median across rounds, interleaved; recurrent state threaded per round).
     let mut raw_rounds = vec![Vec::with_capacity(rounds); states.len()];
     for _ in 0..rounds {
       for (w, st) in states.iter_mut().enumerate() {
         let mut round_s = 0.0f64;
+        let mut cur_state = state_init.clone();
         for i in 0..iters + warmup {
+          let spec_in = frames[i % frames.len()].clone();
           let t0 = Instant::now();
-          let out = st.run(tvec![spec_in.clone(), state_in.clone()]).unwrap();
-          std::hint::black_box(out);
+          let out = st.run(tvec![spec_in, cur_state]).unwrap();
           if i >= warmup {
             round_s += t0.elapsed().as_secs_f64();
           }
+          let mut out_it = out.into_iter();
+          std::hint::black_box(out_it.next());
+          cur_state = out_it.next().unwrap();
         }
         raw_rounds[w].push(round_s);
       }
@@ -819,10 +941,12 @@ mod tests {
           *counts.entry(k.clone()).or_default() += 1;
           keys.insert(node.id, k);
         }
+        let mut cur_state = state_init.clone();
         for i in 0..iters + warmup {
+          let spec_in = frames[i % frames.len()].clone();
           let t0 = Instant::now();
           let out = st
-            .run_plan_with_eval(tvec![spec_in.clone(), state_in.clone()], |ctx, s, node, input| {
+            .run_plan_with_eval(tvec![spec_in, cur_state], |ctx, s, node, input| {
               let t = Instant::now();
               let r = plan::eval(ctx, s, node, input);
               if i >= warmup {
@@ -833,10 +957,12 @@ mod tests {
               r
             })
             .unwrap();
-          std::hint::black_box(out);
           if i >= warmup {
             prof_total[w] += t0.elapsed().as_secs_f64();
           }
+          let mut out_it = out.into_iter();
+          std::hint::black_box(out_it.next());
+          cur_state = out_it.next().unwrap();
         }
       }
     }
