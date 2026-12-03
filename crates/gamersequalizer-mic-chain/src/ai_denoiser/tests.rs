@@ -1,5 +1,5 @@
 use super::*;
-use crate::quality::Dnsmos;
+use crate::quality::{Dnsmos, Sigmos};
 use gamersequalizer_common::biquad::BiquadCascade;
 use gamersequalizer_common::profile::{BiquadBand, FilterType};
 
@@ -1318,6 +1318,34 @@ fn private_report() {
         open * 100.0,
         open_ahead * 100.0
       );
+    }
+  }
+}
+
+/// 48 kHz SIGMOS per model (gate auto + lookahead, the default): COL is the voice's coloration,
+/// on clean speech and under the private keys.
+/// `cargo test -p gamersequalizer-mic-chain --release sigmos_report -- --ignored --nocapture`
+#[test]
+#[ignore = "needs private recordings"]
+fn sigmos_report() {
+  const SPEECH: &str = "../private/speech.wav";
+  const KEYS: [&str; 1] = ["../private/keys.wav"];
+  if [SPEECH, KEYS[0]].iter().any(|f| !std::path::Path::new(FIXTURES).join(f).exists()) {
+    eprintln!("skipped: put speech.wav and keys.wav into test_data/private/");
+    return;
+  }
+  let sigmos = Sigmos::load();
+  for (level, snr) in [(-20.0f32, None), (-45.0, None), (-20.0, Some(0.0f32)), (-30.0, Some(-10.0))] {
+    let (clean, mixed) = mix(SPEECH, &KEYS, Some(100.0), level, snr.unwrap_or(0.0));
+    let (name, input) = match snr {
+      Some(snr) => (format!("voice {level:>4} dBFS, keys SNR {snr:>4} dB"), mixed),
+      None => (format!("voice {level:>4} dBFS, clean"), clean),
+    };
+    eprintln!("{name}, raw           {}", sigmos.score_48k(&input));
+    for model in [DenoiseModel::DeepFilterNet, DenoiseModel::DpdfNet, DenoiseModel::RnNoise] {
+      let out = run(model, GATE_AUTO_LOOKAHEAD, &input);
+      let lag = output_lag(model, GATE_AUTO_LOOKAHEAD);
+      eprintln!("{name}, {model:<13?} {}", sigmos.score_48k(out.get(lag..).unwrap_or(&out)));
     }
   }
 }

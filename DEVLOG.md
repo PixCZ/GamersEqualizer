@@ -4686,3 +4686,40 @@ match to `0.0 ms`; 9 live model switches without a failure; 0 stalled calls, jit
 chain `6.5-7.6 %` of a core in the DPDFNet minutes; pre-gain moved `+10 -> +17 dB` on quiet speech
 and whispers and sounded right by ear. Short run (~60 s of DPDFNet); with protection on (`69 ms`)
 not measured live.
+
+## Milestone 78: DFN3 post-filter and DPDFNet coloration measured; post-filter dropped (2026-12-02)
+
+No model with open weights cleans keys like DPDFNet at DFN3's cost (searched: DPDFNet v0.6.0 adds
+only 8 kHz models, no DeepFilterNet 4, nothing new at 48 kHz). Two cheap checks were left.
+
+**DFN3 post-filter** (upstream `--pf`, already in the fork as `RuntimeParams::with_post_filter`,
+zero CPU). DFN3, gate auto + lookahead, `strength = 0.75`:
+
+| beta            | `near_pause` (pauses / >6 / >15 / tails) | `private` `-30/-10` soft/loud [pause] | SIGMOS OVRL keys `-20/0`, `-30/-10` | SIGMOS COL clean `-20 / -45` |
+| --------------- | ---------------------------------------- | ------------------------------------- | ----------------------------------- | ---------------------------- |
+| `0` (shipped)   | `21.3 dB / 7.9 / 3.4 / 21.6 %`           | `5.2 / 1.4 [21.3]`                    | `1.51 / 1.58`                       | `3.35 / 4.01`                |
+| `0.02` upstream | `21.6 dB / 8.7 / 4.1 / 26.7 %`           | `6.3 / 1.6 [21.6]`                    | `1.74 / 1.59`                       | `3.34 / 4.03`                |
+| `0.05`          | `21.8 dB / 9.4 / 4.3 / 28.6 %`           | `6.6 / 1.6 [21.8]`                    | `1.75 / 1.73`                       | `3.38 / 4.02`                |
+
+Dropped: `+0.3-0.5 dB` in pauses against DPDFNet's `48 dB`, for `5-7 %` more lost word endings and
+more lost soft syllables (`-30/-10`: `5.2 -> 6.3 / 6.6 %`); DNSMOS OVRL drops slightly (`-30/-10`:
+`2.22 -> 2.16`). SIGMOS under keys rises (`OVRL 1.51 -> 1.75` at `-20/0`) while the pauses barely
+move, so the gain is inside speech, not in the key-only stretches users complain about.
+
+**DPDFNet coloration after Milestones 74 / 77** (new `sigmos_report`, 48 kHz SIGMOS, gate auto +
+lookahead; `COL / SIG / OVRL`):
+
+| Clip                      | Raw                  | DFN3                 | DPDFNet              | RNNoise              |
+| ------------------------- | -------------------- | -------------------- | -------------------- | -------------------- |
+| Clean `-20 dBFS`          | `3.62 / 3.19 / 2.53` | `3.35 / 3.07 / 2.66` | `3.84 / 3.29 / 2.82` | `3.55 / 3.09 / 2.60` |
+| Clean `-45 dBFS`          | `3.71 / 3.52 / 2.93` | `4.01 / 3.60 / 3.11` | `4.10 / 4.00 / 3.43` | `3.48 / 3.60 / 2.99` |
+| Keys `-20 dBFS`, `0 dB`   | `2.61 / 1.42 / 1.22` | `2.65 / 1.67 / 1.51` | `3.30 / 3.05 / 2.49` | `2.44 / 1.29 / 1.20` |
+| Keys `-30 dBFS`, `-10 dB` | `2.74 / 1.23 / 1.10` | `2.51 / 1.73 / 1.58` | `2.45 / 2.35 / 1.89` | `2.54 / 1.28 / 1.17` |
+
+DPDFNet no longer colors the voice: its COL is the best of the three on clean speech and under keys
+at `0 dB` SNR, and level with DFN3 at `-10 dB`. The older note about a cost in voice color was
+measured on the port before Milestone 74. What still separates the two is word endings (`61.6 %`
+vs `21.6 %` lost > 6 dB in `near_pause`) and CPU (`~7 %` vs `~2-3 %` of a core).
+
+Not done: fine-tuning DFN3 on keyboard noise (GPU, days, uncertain: DPDFNet's lead looks like
+architecture, it trained on common public noise sets).
