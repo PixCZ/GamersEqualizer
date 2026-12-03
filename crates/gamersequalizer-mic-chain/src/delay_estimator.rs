@@ -12,7 +12,6 @@ use std::sync::Arc;
 
 /// 48 kHz -> 8 kHz for the correlation (speech/music echo energy is mostly below 4 kHz).
 pub const DS_FACTOR: usize = 6;
-pub const FULL_RATE: f32 = 48_000.0;
 /// ~1.02 s of microphone per estimate.
 pub const WINDOW_DS: usize = 8192;
 /// Longest delay searched: 400 ms.

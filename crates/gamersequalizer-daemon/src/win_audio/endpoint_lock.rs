@@ -1,3 +1,4 @@
+use crate::wide::wide;
 use log::{info, warn};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -181,7 +182,7 @@ impl EndpointLockManager {
   }
 
   pub fn is_active(&self, device_id: &str) -> bool {
-    let wide: Vec<u16> = device_id.encode_utf16().chain(std::iter::once(0)).collect();
+    let wide: Vec<u16> = wide(device_id);
     // SAFETY: NUL-terminated id owned by this frame.
     unsafe {
       self

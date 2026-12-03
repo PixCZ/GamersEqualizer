@@ -3,20 +3,16 @@
 //! and the exe's own version info. Every source is optional; failures just yield fewer facts.
 
 use super::game_match::GameFacts;
+use crate::registry::{string_value, subkeys};
+use crate::wide::wide;
 use std::path::{Path, PathBuf};
-use windows::Win32::Foundation::ERROR_SUCCESS;
 use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
-use windows::Win32::System::Registry::{
-  HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyExW, RegGetValueW,
-  RegOpenKeyExW,
-};
-use windows::core::{PCWSTR, PWSTR};
+use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
+use windows::core::PCWSTR;
 
 const EPIC_MANIFESTS: &str = r"C:\ProgramData\Epic\EpicGamesLauncher\Data\Manifests";
 const GOG_GAMES_KEY: &str = r"SOFTWARE\WOW6432Node\GOG.com\Games";
 const UBISOFT_INSTALLS_KEY: &str = r"SOFTWARE\WOW6432Node\Ubisoft\Launcher\Installs";
-/// Bounds for registry enumeration (a launcher never has this many games).
-const MAX_REG_SUBKEYS: u32 = 4096;
 
 pub fn gather_facts(full_path: &str) -> GameFacts {
   let path = Path::new(full_path);
@@ -131,9 +127,9 @@ fn registry_installs(
   lower_path: &str,
   facts: &mut GameFacts,
 ) {
-  for id in registry_subkeys(key) {
+  for id in subkeys(HKEY_LOCAL_MACHINE, key) {
     let sub = format!("{key}\\{id}");
-    let Some(dir) = reg_string(&sub, path_value) else {
+    let Some(dir) = string_value(HKEY_LOCAL_MACHINE, &sub, path_value) else {
       continue;
     };
     let dir = dir.trim_end_matches(['\\', '/']).replace('/', "\\").to_lowercase();
@@ -141,66 +137,14 @@ fn registry_installs(
       continue;
     }
     facts.launcher_ids.push(format!("{prefix}_{id}"));
-    if let Some(title) = (!title_value.is_empty()).then(|| reg_string(&sub, title_value)).flatten() {
+    if let Some(title) =
+      (!title_value.is_empty()).then(|| string_value(HKEY_LOCAL_MACHINE, &sub, title_value)).flatten()
+    {
       facts.names.push(title);
     }
     facts.from_launcher = true;
     return;
   }
-}
-
-fn registry_subkeys(key: &str) -> Vec<String> {
-  let key_w = wide(key);
-  let mut hkey = HKEY::default();
-  let mut out = Vec::new();
-  // SAFETY: key handle is closed below; buffers are locals sized as passed.
-  unsafe {
-    if RegOpenKeyExW(HKEY_LOCAL_MACHINE, PCWSTR(key_w.as_ptr()), Some(0), KEY_READ, &mut hkey) != ERROR_SUCCESS {
-      return out;
-    }
-    for index in 0..MAX_REG_SUBKEYS {
-      let mut name = [0u16; 256];
-      let mut len = name.len() as u32;
-      let rc = RegEnumKeyExW(hkey, index, Some(PWSTR(name.as_mut_ptr())), &mut len, None, None, None, None);
-      if rc != ERROR_SUCCESS {
-        break;
-      }
-      out.push(String::from_utf16_lossy(name.get(..len as usize).unwrap_or_default()));
-    }
-    let _ = RegCloseKey(hkey);
-  }
-  out
-}
-
-fn reg_string(key: &str, value: &str) -> Option<String> {
-  reg_string_in(HKEY_LOCAL_MACHINE, key, value)
-}
-
-/// A string value under HKCU (Steam's install path).
-pub fn hkcu_string(key: &str, value: &str) -> Option<String> {
-  reg_string_in(HKEY_CURRENT_USER, key, value)
-}
-
-fn reg_string_in(root: HKEY, key: &str, value: &str) -> Option<String> {
-  let (key_w, value_w) = (wide(key), wide(value));
-  let mut buf = [0u16; 1024];
-  let mut size = (buf.len() * 2) as u32;
-  // SAFETY: buffer and size describe a local array.
-  unsafe {
-    RegGetValueW(
-      root,
-      PCWSTR(key_w.as_ptr()),
-      PCWSTR(value_w.as_ptr()),
-      RRF_RT_REG_SZ,
-      None,
-      Some(buf.as_mut_ptr().cast()),
-      Some(&mut size),
-    )
-    .ok()
-    .ok()?;
-  }
-  let units = buf.iter().take((size as usize) / 2).copied().take_while(|&u| u != 0).collect::<Vec<u16>>();
-  Some(String::from_utf16_lossy(&units))
 }
 
 // --- Microsoft Store / Xbox app ----------------------------------------------------------------
@@ -263,7 +207,7 @@ fn version_info_names(full_path: &str) -> Vec<String> {
     let lang = std::ptr::read_unaligned(ptr as *const u16);
     let codepage = std::ptr::read_unaligned((ptr as *const u16).add(1));
     for field in ["ProductName", "FileDescription"] {
-      let query = wide(&format!("\\StringFileInfo\\{lang:04x}{codepage:04x}\\{field}"));
+      let query = wide(format!("\\StringFileInfo\\{lang:04x}{codepage:04x}\\{field}"));
       let mut value: *mut core::ffi::c_void = std::ptr::null_mut();
       let mut chars = 0u32;
       if VerQueryValueW(block.as_ptr().cast(), PCWSTR(query.as_ptr()), &mut value, &mut chars).as_bool()
@@ -279,10 +223,6 @@ fn version_info_names(full_path: &str) -> Vec<String> {
     }
   }
   out
-}
-
-fn wide(s: &str) -> Vec<u16> {
-  s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
 #[cfg(test)]

@@ -144,19 +144,6 @@ impl<'a> ShmRingBuffer<'a> {
     self.layout.header.mic_active.store(true, Ordering::Relaxed);
   }
 
-  /// Read speaker reference frames for AEC processing
-  pub fn read_recent_frames(&self, count: usize, delay_frames: usize, out: &mut [f32]) {
-    let write_pos = self.layout.header.write_frame_index.load(Ordering::Acquire);
-    let start = write_pos.wrapping_sub((count + delay_frames) as u32);
-    let n = count.min(out.len());
-    if let Some(dst) = out.get_mut(..n) {
-      for (i, d) in dst.iter_mut().enumerate() {
-        *d = self.read_mono(start.wrapping_add(i as u32));
-      }
-    }
-    self.layout.header.mic_active.store(true, Ordering::Relaxed);
-  }
-
   pub fn header(&self) -> &ShmHeader {
     &self.layout.header
   }

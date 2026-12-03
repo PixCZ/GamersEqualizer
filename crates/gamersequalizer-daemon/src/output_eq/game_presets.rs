@@ -4,7 +4,7 @@
 
 use super::genre::Genre;
 use super::settings::{OutputEqSettings, SETTINGS_FILE};
-use crate::sonar_importer::ProfileStorage;
+use crate::storage::ProfileStorage;
 use gamersequalizer_common::profile::{BiquadBand, FilterType, ParametricProfile, VadType};
 use log::{info, warn};
 

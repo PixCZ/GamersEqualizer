@@ -58,11 +58,14 @@ logged, shown, retried, never unwound.
   }
   ```
 - **State files load infallibly.** Missing or corrupt file: log, keep the corrupt copy
-  (`keep_corrupt`), use defaults, keep running. Writes are atomic (`write_atomic`,
-  `output_eq/settings.rs`). Never block startup on a device or another process.
+  (`keep_corrupt`), use defaults, keep running. Writes are atomic (`write_atomic`). A plain JSON
+  state file uses `load_json` / `save_json`; all four live in `storage.rs`. Never block startup on
+  a device or another process.
 - **Stored data is forward-compatible.** Enums in stored files have a catch-all (`#[serde(other)]`, or
   `Unknown(String)` when the value must survive a save), unknown fields survive a load-save round
-  trip, and an older app meeting a newer file neither crashes nor destroys it.
+  trip, and an older app meeting a newer file neither crashes nor destroys it. Exception:
+  `VadType` names the profile's folder and goes into shared memory, so it has no catch-all; a
+  profile with an unknown one is skipped on load and `for_overwrite` refuses to save over it.
 - **Never lose the user's work silently**: a profile is replaced only by an action that says so; what
   is replaced otherwise goes to the deleted folder (`move_to_deleted`).
 - **Locks**: never hold one across a call into Windows audio that can block. A poisoned lock is not a

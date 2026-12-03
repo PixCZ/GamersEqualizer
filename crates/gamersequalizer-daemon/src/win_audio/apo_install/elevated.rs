@@ -1,6 +1,7 @@
 //! The elevated run: the script written to disk, its SHA-256 checked by the bootstrap, the UAC launch.
 
 use super::*;
+use crate::wide::wide;
 
 /// Oldest Windows build the installer runs on: Windows 10 version 1803, the first that reads
 /// composite effect lists. Must match `$MinWindowsBuild` in scripts/apo-install.ps1, which
@@ -117,8 +118,8 @@ pub(super) fn run_script_elevated(
   let bootstrap = elevated_bootstrap(&path.to_string_lossy(), &hash, args);
   let params = format!("-NoProfile -ExecutionPolicy Bypass -EncodedCommand {}", encode_command(&bootstrap));
   let exe = powershell_exe()?;
-  let exe_w: Vec<u16> = exe.to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect();
-  let params_w: Vec<u16> = params.encode_utf16().chain(std::iter::once(0)).collect();
+  let exe_w: Vec<u16> = wide(exe);
+  let params_w: Vec<u16> = wide(params);
   let wait = matches!(run, ScriptRun::Wait { .. });
   let mut info = SHELLEXECUTEINFOW {
     cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,

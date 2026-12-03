@@ -4,6 +4,7 @@
 //! the COM error. They do not initialize it here: the window's thread must stay free for the
 //! apartment its own libraries pick.
 
+use crate::wide::wide;
 use windows::Win32::Media::Audio::{
   EDataFlow, ERole, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, eConsole, eRender,
 };
@@ -18,7 +19,7 @@ pub fn enumerator() -> Result<IMMDeviceEnumerator> {
 /// The endpoint with this full id (`{0.0.1.00000000}.{guid}`).
 pub fn device(id: &str) -> Result<IMMDevice> {
   let enumerator = enumerator()?;
-  let wide: Vec<u16> = id.encode_utf16().chain(std::iter::once(0)).collect();
+  let wide: Vec<u16> = wide(id);
   // SAFETY: `wide` is NUL-terminated and outlives the call.
   unsafe { enumerator.GetDevice(PCWSTR(wide.as_ptr())) }
 }

@@ -31,7 +31,7 @@ fn test_ring_buffer_push_read() {
   ring.push_frames_timed(&frames, HNS_PER_SEC as u64);
 
   let mut out = [0.0; 3];
-  ring.read_recent_frames(3, 0, &mut out);
+  ring.read_frames_from(0, &mut out);
 
   // mono = (l + r) * 0.5
   assert!((out[0] - 0.3).abs() < 1e-6);

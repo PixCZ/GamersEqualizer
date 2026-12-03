@@ -1,5 +1,6 @@
 //! The shared-memory mapping between the window and the service (`Local\`, `SHM_NAME`).
 
+use crate::wide::wide;
 use gamersequalizer_common::shm::{SHM_NAME, ShmLayout};
 use std::path::Path;
 use std::ptr::NonNull;
@@ -19,7 +20,7 @@ pub(crate) fn open_or_create_shm(settings_dir: &Path) -> (Option<HANDLE>, Option
   // that across processes: the window and the service it has just started can both find the magic unset and both
   // write the defaults and the saved settings, the same values.
   unsafe {
-    let wide_name: Vec<u16> = SHM_NAME.encode_utf16().chain(std::iter::once(0)).collect();
+    let wide_name: Vec<u16> = wide(SHM_NAME);
     let size_bytes = ShmLayout::total_size_bytes() as u32;
 
     let handle =

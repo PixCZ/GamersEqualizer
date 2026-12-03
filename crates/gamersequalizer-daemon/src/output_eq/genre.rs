@@ -9,14 +9,15 @@
 //! changes (Galaxy or Steam updated their data).
 
 use super::game_match::GameFacts;
-use super::settings::write_atomic;
 use crate::i18n::tk;
 use crate::sonar_importer::winsqlite::WinSqliteLib;
+use crate::storage::write_atomic;
 use log::{debug, info, warn};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
+use windows::Win32::System::Registry::HKEY_CURRENT_USER;
 
 pub const CACHE_FILE: &str = "genre_cache.json";
 const GALAXY_DB: &str = r"C:\ProgramData\GOG.com\Galaxy\storage\galaxy-2.0.db";
@@ -445,7 +446,7 @@ fn compact(name: &str) -> String {
 // --- Steam appinfo.vdf ---------------------------------------------------------------------
 
 fn steam_appinfo_path() -> Option<PathBuf> {
-  let dir = super::launchers::hkcu_string(STEAM_KEY, "SteamPath")?;
+  let dir = crate::registry::string_value(HKEY_CURRENT_USER, STEAM_KEY, "SteamPath")?;
   let path = PathBuf::from(dir).join("appcache").join("appinfo.vdf");
   path.exists().then_some(path)
 }
@@ -616,13 +617,7 @@ impl Reader<'_> {
 // --- cache ---------------------------------------------------------------------------------
 
 fn load_cache(path: &Path) -> CacheFile {
-  let Ok(text) = std::fs::read_to_string(path) else {
-    return CacheFile::default();
-  };
-  serde_json::from_str(&text).unwrap_or_else(|e| {
-    warn!("[Genre] {} is corrupt ({e}), starting a new cache", path.display());
-    CacheFile::default()
-  })
+  crate::storage::load_json(path, "Genre")
 }
 
 fn modified(path: &Path) -> Option<SystemTime> {

@@ -7,6 +7,7 @@ use super::theme::{self, Severity, icons};
 use crate::app_log::{self, LineLevel, LogLine};
 use crate::i18n::{tk, tr, trf};
 use crate::output_eq::autoeq::downloads_dir;
+use crate::wide::wide;
 use egui::Ui;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -291,7 +292,7 @@ fn save_copy() -> Result<PathBuf, String> {
   let name = format!("GamersEqualizer-log-{}.txt", jiff::ZonedDateTime::now().strftime("%Y%m%d-%H%M%S"));
   let target = dir.join(name);
   std::fs::copy(app_log::log_path(), &target).map_err(|e| e.to_string())?;
-  let select: Vec<u16> = format!("/select,\"{}\"", target.display()).encode_utf16().chain(std::iter::once(0)).collect();
+  let select: Vec<u16> = wide(format!("/select,\"{}\"", target.display()));
   // SAFETY: both strings are NUL-terminated and outlive the call.
   unsafe {
     ShellExecuteW(None, w!("open"), w!("explorer.exe"), PCWSTR(select.as_ptr()), None, SW_SHOWNORMAL);
@@ -301,7 +302,7 @@ fn save_copy() -> Result<PathBuf, String> {
 
 fn open_folder() {
   let dir = app_log::log_dir();
-  let wide: Vec<u16> = dir.as_os_str().to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect();
+  let wide: Vec<u16> = wide(dir);
   // SAFETY: both strings are NUL-terminated and outlive the call.
   unsafe {
     ShellExecuteW(None, w!("open"), PCWSTR(wide.as_ptr()), None, None, SW_SHOWNORMAL);

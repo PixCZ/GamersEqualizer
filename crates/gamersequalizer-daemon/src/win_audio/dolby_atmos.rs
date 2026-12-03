@@ -1,10 +1,11 @@
 use serde::{Deserialize, Serialize};
 use windows::Win32::Media::Audio::{IMMDevice, ISpatialAudioClient, ISpatialAudioObjectRenderStream};
 use windows::Win32::System::Com::CLSCTX_ALL;
-use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_BINARY, RegGetValueW};
-use windows::core::{Interface, PCWSTR};
+use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
+use windows::core::Interface;
 
 use super::apo_install::endpoint_guid_of;
+use crate::registry::binary_value;
 
 // Which spatial format runs on an output is not in any public API; Windows keeps it in the
 // endpoint's property store (mirrored in the registry, readable without admin rights). Layout
@@ -101,9 +102,9 @@ unsafe fn device_status(device: &IMMDevice) -> SpatialAudioStatus {
 pub fn active_format(device_id: &str) -> Option<SpatialFormat> {
   let guid = endpoint_guid_of(device_id)?;
   let key = format!("{RENDER_KEY}\\{guid}\\Properties");
-  let id = guid_at(&read_binary_value(&key, ACTIVE_FORMAT_VALUE)?, ACTIVE_ID_AT)?;
+  let id = guid_at(&binary_value(HKEY_LOCAL_MACHINE, &key, ACTIVE_FORMAT_VALUE)?, ACTIVE_ID_AT)?;
   let name = (1..=MAX_OFFERED)
-    .filter_map(|pid| read_binary_value(&key, &format!("{OFFERED_FMTID},{pid}")))
+    .filter_map(|pid| binary_value(HKEY_LOCAL_MACHINE, &key, &format!("{OFFERED_FMTID},{pid}")))
     .filter_map(|blob| parse_offered(&blob))
     .find(|offered| offered.id == id)
     .map(|offered| offered.name)
@@ -136,32 +137,6 @@ fn guid_at(blob: &[u8], at: usize) -> Option<String> {
     d.get(..4)?,
     d.get(4..)?
   ))
-}
-
-fn read_binary_value(key: &str, value: &str) -> Option<Vec<u8>> {
-  let key_w: Vec<u16> = key.encode_utf16().chain(std::iter::once(0)).collect();
-  let value_w: Vec<u16> = value.encode_utf16().chain(std::iter::once(0)).collect();
-  let mut size = 0u32;
-  // SAFETY: first call only queries the size; the second writes into a buffer of that size.
-  unsafe {
-    let key_p = PCWSTR(key_w.as_ptr());
-    let value_p = PCWSTR(value_w.as_ptr());
-    RegGetValueW(HKEY_LOCAL_MACHINE, key_p, value_p, RRF_RT_REG_BINARY, None, None, Some(&mut size)).ok().ok()?;
-    let mut buf = vec![0u8; size as usize];
-    RegGetValueW(
-      HKEY_LOCAL_MACHINE,
-      key_p,
-      value_p,
-      RRF_RT_REG_BINARY,
-      None,
-      Some(buf.as_mut_ptr().cast()),
-      Some(&mut size),
-    )
-    .ok()
-    .ok()?;
-    buf.truncate(size as usize);
-    Some(buf)
-  }
 }
 
 #[cfg(test)]

@@ -9,6 +9,7 @@
 //!
 //! Known limit: no click handling (that needs a COM activator); the tray menu has the fixes.
 
+use crate::wide::wide;
 use log::{info, warn};
 use windows::Data::Xml::Dom::XmlDocument;
 use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
@@ -46,7 +47,7 @@ pub fn unregister() -> Result<(), String> {
 /// Idempotent: (re)writes the display name, cheap enough to do before every toast.
 fn register() -> Result<(), String> {
   let mut key = HKEY::default();
-  let name: Vec<u16> = DISPLAY_NAME.encode_utf16().chain(std::iter::once(0)).collect();
+  let name: Vec<u16> = wide(DISPLAY_NAME);
   // SAFETY: the key is closed below; `name` outlives the call and is passed with its byte length.
   unsafe {
     let rc = RegCreateKeyExW(

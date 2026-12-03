@@ -1,6 +1,7 @@
 //! Windows system clipboard bridge using Win32 API.
 //! Used because eframe default features are disabled to keep dependencies lean.
 
+use crate::wide::wide;
 use std::time::Duration;
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL};
 use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
@@ -22,7 +23,7 @@ pub fn set_clipboard_text(text: &str) -> Result<(), String> {
 }
 
 fn copy_utf16(text: &str) -> Result<(), String> {
-  let utf16: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+  let utf16: Vec<u16> = wide(text);
   let bytes = utf16.len() * std::mem::size_of::<u16>();
 
   // SAFETY: plain allocation; freed below on every error path, owned by the system once

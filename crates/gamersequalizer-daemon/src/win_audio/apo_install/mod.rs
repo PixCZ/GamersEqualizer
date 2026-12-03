@@ -9,22 +9,20 @@
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use windows::Win32::Foundation::{CloseHandle, ERROR_SUCCESS};
+use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptHash};
 use windows::Win32::System::Com::CoTaskMemFree;
-use windows::Win32::System::Registry::{
-  HKEY, HKEY_LOCAL_MACHINE, KEY_READ, RRF_RT_REG_DWORD, RRF_RT_REG_MULTI_SZ, RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyExW,
-  RegGetValueW, RegOpenKeyExW,
-};
+use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
 use windows::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
 use windows::Win32::UI::Shell::{
   FOLDERID_ProgramFiles, FOLDERID_System, KF_FLAG_DEFAULT, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
   SHGetKnownFolderPath, ShellExecuteExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOWNORMAL};
-use windows::core::{GUID, PCWSTR, PWSTR, w};
+use windows::core::{GUID, PCWSTR, w};
 
 use crate::i18n::tr;
+use crate::registry::{dword_value, key_exists, string_value, subkeys};
 
 mod elevated;
 mod location;
@@ -206,8 +204,10 @@ pub fn endpoints_with_effects() -> Vec<(Flow, String)> {
   let mut out = Vec::new();
   for flow in [Flow::Capture, Flow::Render] {
     let root = endpoints_root(flow);
-    for guid in hklm_subkeys(&root) {
-      if is_active(read_dword_value(&format!("{root}\\{guid}"), "DeviceState")) && endpoint_has_any_clsid(flow, &guid) {
+    for guid in subkeys(HKEY_LOCAL_MACHINE, &root) {
+      if is_active(dword_value(HKEY_LOCAL_MACHINE, &format!("{root}\\{guid}"), "DeviceState"))
+        && endpoint_has_any_clsid(flow, &guid)
+      {
         out.push((flow, guid));
       }
     }
@@ -232,11 +232,12 @@ pub fn launch_switch_mic_slot(guid: &str) -> Result<(), String> {
 /// The mic effect sits in the mode effect list (MFX) of microphone `guid`.
 pub fn mic_in_mfx(guid: &str) -> bool {
   let key = format!("{}\\{guid}\\FxProperties", endpoints_root(Flow::Capture));
-  read_string_value(&key, MFX_LIST_VALUE).is_some_and(|list| list.to_ascii_lowercase().contains(MIC_APO_CLSID))
+  string_value(HKEY_LOCAL_MACHINE, &key, MFX_LIST_VALUE)
+    .is_some_and(|list| list.to_ascii_lowercase().contains(MIC_APO_CLSID))
 }
 
 fn windows_build() -> Option<u32> {
-  read_string_value(WINDOWS_VERSION_KEY, "CurrentBuild")?.trim().parse().ok()
+  string_value(HKEY_LOCAL_MACHINE, WINDOWS_VERSION_KEY, "CurrentBuild")?.trim().parse().ok()
 }
 
 /// One log line with what decides whether Windows runs effects on this endpoint: its effect
@@ -244,18 +245,23 @@ fn windows_build() -> Option<u32> {
 pub fn describe_endpoint(flow: Flow, guid: &str) -> String {
   let root = format!("{}\\{guid}", endpoints_root(flow));
   let fx_key = format!("{root}\\FxProperties");
-  let list = |value: &str| read_string_value(&fx_key, value).map(|l| one_line(&l)).unwrap_or_default();
+  let list = |value: &str| string_value(HKEY_LOCAL_MACHINE, &fx_key, value).map(|l| one_line(&l)).unwrap_or_default();
   let slots: Vec<String> =
     ["SFX", "MFX", "EFX"].iter().zip(FX_LIST_VALUES).map(|(slot, value)| format!("{slot} [{}]", list(value))).collect();
   let modes: Vec<String> =
     FX_MODE_VALUES.iter().map(|&(slot, value)| format!("{slot} modes [{}]", list(value))).collect();
   let legacy: Vec<String> = FX_LEGACY_VALUES
     .iter()
-    .filter_map(|&(slot, value)| read_string_value(&fx_key, value).map(|v| format!("{slot} [{}]", one_line(&v))))
+    .filter_map(|&(slot, value)| {
+      string_value(HKEY_LOCAL_MACHINE, &fx_key, value).map(|v| format!("{slot} [{}]", one_line(&v)))
+    })
     .collect();
   let legacy_desc = if legacy.is_empty() { "none".to_string() } else { legacy.join(", ") };
-  let assoc = read_string_value(&fx_key, FX_ASSOC_VALUE).map(|v| one_line(&v)).unwrap_or_else(|| "-".to_string());
-  let off = |key: &str| read_dword_value(key, DISABLE_SYSFX_VALUE).map_or_else(|| "-".to_string(), |v| v.to_string());
+  let assoc =
+    string_value(HKEY_LOCAL_MACHINE, &fx_key, FX_ASSOC_VALUE).map(|v| one_line(&v)).unwrap_or_else(|| "-".to_string());
+  let off = |key: &str| {
+    dword_value(HKEY_LOCAL_MACHINE, key, DISABLE_SYSFX_VALUE).map_or_else(|| "-".to_string(), |v| v.to_string())
+  };
   let props_key = format!("{root}\\Properties");
   format!(
     "{} {guid}: {}; {}; legacy: {legacy_desc}; assoc: {assoc}; enhancements-off flag: FxProperties {}, Properties {}",
@@ -269,10 +275,13 @@ pub fn describe_endpoint(flow: Flow, guid: &str) -> String {
 
 /// One log line: Windows build, the APO signature check switch, the installed DLL's build time.
 pub fn describe_system() -> String {
-  let text = |value: &str| read_string_value(WINDOWS_VERSION_KEY, value).map(|v| one_line(&v)).unwrap_or_default();
-  let ubr = read_dword_value(WINDOWS_VERSION_KEY, "UBR").map_or_else(|| "?".to_string(), |v| v.to_string());
-  let protected =
-    read_dword_value(AUDIO_KEY, "DisableProtectedAudioDG").map_or_else(|| "-".to_string(), |v| v.to_string());
+  let text = |value: &str| {
+    string_value(HKEY_LOCAL_MACHINE, WINDOWS_VERSION_KEY, value).map(|v| one_line(&v)).unwrap_or_default()
+  };
+  let ubr =
+    dword_value(HKEY_LOCAL_MACHINE, WINDOWS_VERSION_KEY, "UBR").map_or_else(|| "?".to_string(), |v| v.to_string());
+  let protected = dword_value(HKEY_LOCAL_MACHINE, AUDIO_KEY, "DisableProtectedAudioDG")
+    .map_or_else(|| "-".to_string(), |v| v.to_string());
   let installed = installed_dll();
   let dll = installed.as_deref().and_then(file_stamp).map_or_else(|| "missing".to_string(), format_time);
   // Still marked as downloaded: Smart App Control / SmartScreen may refuse it.
@@ -291,14 +300,14 @@ pub fn describe_system() -> String {
 pub fn describe_installed() -> String {
   let mut parts = Vec::new();
   for flow in [Flow::Capture, Flow::Render] {
-    for guid in hklm_subkeys(&endpoints_root(flow)) {
+    for guid in subkeys(HKEY_LOCAL_MACHINE, &endpoints_root(flow)) {
       let endpoint = format!("{}\\{guid}", endpoints_root(flow));
       let fx = format!("{endpoint}\\FxProperties");
       let slots: Vec<&str> = ["SFX", "MFX", "EFX"]
         .into_iter()
         .zip(FX_LIST_VALUES)
         .filter(|(_, value)| {
-          read_string_value(&fx, value)
+          string_value(HKEY_LOCAL_MACHINE, &fx, value)
             .map(|list| list.to_ascii_lowercase())
             .is_some_and(|list| flow.clsids().iter().any(|clsid| list.contains(clsid)))
         })
@@ -307,7 +316,7 @@ pub fn describe_installed() -> String {
       if slots.is_empty() {
         continue;
       }
-      let state = match read_dword_value(&endpoint, "DeviceState").map(|v| v & DEVICE_STATE_MASK) {
+      let state = match dword_value(HKEY_LOCAL_MACHINE, &endpoint, "DeviceState").map(|v| v & DEVICE_STATE_MASK) {
         Some(1) => "active".to_string(),
         Some(2) => "disabled".to_string(),
         Some(4) => "not present".to_string(),
@@ -316,7 +325,7 @@ pub fn describe_installed() -> String {
         None => "state ?".to_string(),
       };
       let props = format!("{endpoint}\\Properties");
-      let name = |value| read_string_value(&props, value).map(|n| one_line(&n)).unwrap_or_default();
+      let name = |value| string_value(HKEY_LOCAL_MACHINE, &props, value).map(|n| one_line(&n)).unwrap_or_default();
       let (endpoint_name, device) = (name(ENDPOINT_NAME_VALUE), name(DEVICE_NAME_VALUE));
       parts.push(format!("{} {guid} \"{endpoint_name} ({device})\" {state}: {}", flow.as_str(), slots.join("+")));
     }
@@ -332,8 +341,9 @@ pub fn describe_installed() -> String {
 fn describe_registration(dll: Option<&Path>) -> String {
   let dll = dll.map(|d| d.to_string_lossy().to_ascii_lowercase());
   let states = ALL_CLSIDS.iter().zip(CLASS_NAMES).map(|(clsid, name)| {
-    let server = read_string_value(&format!("SOFTWARE\\Classes\\CLSID\\{clsid}\\InprocServer32"), "");
-    let apo = hklm_key_exists(&format!("SOFTWARE\\Classes\\AudioEngine\\AudioProcessingObjects\\{clsid}"));
+    let server = string_value(HKEY_LOCAL_MACHINE, &format!("SOFTWARE\\Classes\\CLSID\\{clsid}\\InprocServer32"), "");
+    let apo =
+      key_exists(HKEY_LOCAL_MACHINE, &format!("SOFTWARE\\Classes\\AudioEngine\\AudioProcessingObjects\\{clsid}"));
     let state = match server.map(|s| s.trim().to_string()) {
       None => "not registered".to_string(),
       Some(path) if dll.as_deref() != Some(path.to_ascii_lowercase().as_str()) => format!("points to {path}"),
@@ -350,7 +360,7 @@ fn zone_marked(path: &Path) -> bool {
   std::fs::metadata(format!("{}:Zone.Identifier", path.display())).is_ok()
 }
 
-/// A REG_MULTI_SZ read by `read_string_value` on one line: "a | b".
+/// A REG_MULTI_SZ read by `string_value` on one line: "a | b".
 fn one_line(value: &str) -> String {
   value.split('\n').filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" | ")
 }
@@ -358,7 +368,7 @@ fn one_line(value: &str) -> String {
 /// Is this flow's APO in the effect lists of any endpoint (also unplugged ones)? Tells a new
 /// sound card the user's effect is missing on apart from "never wanted it there".
 pub fn installed_on_any(flow: Flow) -> bool {
-  hklm_subkeys(&endpoints_root(flow)).iter().any(|guid| endpoint_has_any_clsid(flow, guid))
+  subkeys(HKEY_LOCAL_MACHINE, &endpoints_root(flow)).iter().any(|guid| endpoint_has_any_clsid(flow, guid))
 }
 
 /// Active physical endpoints in `endpoints` that lack our effect (not installed, or shadowed by
@@ -426,9 +436,9 @@ fn dedup_target_guids(items: impl IntoIterator<Item = (String, String)>) -> Vec<
 pub fn is_registered() -> bool {
   installed_dll().is_some()
     || installed_exe().is_some()
-    || ALL_CLSIDS.iter().any(|clsid| hklm_key_exists(&format!("SOFTWARE\\Classes\\CLSID\\{clsid}")))
+    || ALL_CLSIDS.iter().any(|clsid| key_exists(HKEY_LOCAL_MACHINE, &format!("SOFTWARE\\Classes\\CLSID\\{clsid}")))
     || [Flow::Capture, Flow::Render].into_iter().any(|flow| {
-      hklm_subkeys(&endpoints_root(flow))
+      subkeys(HKEY_LOCAL_MACHINE, &endpoints_root(flow))
         .iter()
         .any(|guid| endpoint_fx_lists(flow, guid).iter().any(|list| ALL_CLSIDS.iter().any(|c| list.contains(c))))
     })

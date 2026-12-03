@@ -3,7 +3,7 @@
 //! (follow Windows), logged; the app keeps running.
 
 use crate::i18n::LanguagePref;
-use crate::output_eq::settings::write_atomic;
+use crate::storage::{load_json, save_json};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -48,23 +48,13 @@ pub struct UiPrefs {
 impl UiPrefs {
   pub fn load_or_default(dir: &Path) -> Self {
     let path = dir.join(FILE);
-    let mut prefs = match std::fs::read_to_string(&path) {
-      Ok(text) => serde_json::from_str(&text).unwrap_or_else(|e| {
-        log::warn!("[Prefs] {} is corrupt ({e}), using defaults", path.display());
-        crate::output_eq::settings::keep_corrupt(&path);
-        Self::default()
-      }),
-      Err(_) => Self::default(),
-    };
+    let mut prefs: Self = load_json(&path, "Prefs");
     prefs.path = path;
     prefs
   }
 
   pub fn save(&self) {
-    let result = serde_json::to_string_pretty(self)
-      .map_err(std::io::Error::other)
-      .and_then(|json| write_atomic(&self.path, &json));
-    if let Err(e) = result {
+    if let Err(e) = save_json(&self.path, self) {
       log::warn!("[Prefs] could not save {}: {e}", self.path.display());
     }
   }

@@ -1,3 +1,4 @@
+use crate::wide::wide;
 use log::info;
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
 use windows::Win32::System::Registry::{
@@ -58,7 +59,7 @@ pub fn set_autostart(enable: bool) -> Result<(), String> {
     let result = if let Some(exe_path) = exe_path {
       // Launch headless daemon on login
       let cmd_str = format!("\"{}\" --daemon", exe_path.to_string_lossy());
-      let wide_cmd: Vec<u16> = cmd_str.encode_utf16().chain(std::iter::once(0)).collect();
+      let wide_cmd: Vec<u16> = wide(&cmd_str);
       let bytes = std::slice::from_raw_parts(wide_cmd.as_ptr() as *const u8, wide_cmd.len() * 2);
 
       let set_res = RegSetValueExW(hkey, RUN_VALUE_NAME, Some(0), REG_SZ, Some(bytes));

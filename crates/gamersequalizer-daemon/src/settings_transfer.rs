@@ -18,7 +18,7 @@
 //! Export and import can be limited to some parts (`Part`): e.g. only the game profiles for a
 //! friend, whose microphone settings must stay as they are.
 
-use crate::output_eq::settings::write_atomic;
+use crate::storage::{for_overwrite, save_json, write_atomic};
 use crate::win_audio::device_ids::{self, KnownDevices};
 use flate2::Compression;
 use flate2::read::GzDecoder;
@@ -127,10 +127,9 @@ pub fn import(profiles_dir: &Path, path: &Path, only: Option<&Selection>) -> Res
       continue;
     }
     for (name, profile) in profiles {
-      let saved = serde_json::to_string_pretty(profile)
-        .map_err(std::io::Error::other)
-        .and_then(|text| write_atomic(&folder.join(format!("{name}.json")), &text));
-      if let Err(e) = saved {
+      // Same rule as a save: a profile this version cannot read (a newer one's) is not overwritten.
+      let path = folder.join(format!("{name}.json"));
+      if let Err(e) = for_overwrite(&path, profile).and_then(|p| save_json(&path, &p)) {
         errors.push(format!("{dir}/{name}: {e}"));
       }
     }
@@ -138,9 +137,7 @@ pub fn import(profiles_dir: &Path, path: &Path, only: Option<&Selection>) -> Res
   for (stem, value) in &file.settings {
     let target = profiles_dir.join(format!("{stem}.json"));
     let value = if *stem == "ui_prefs" { merged_ui_prefs(&target, value) } else { value.clone() };
-    let saved =
-      serde_json::to_string_pretty(&value).map_err(std::io::Error::other).and_then(|text| write_atomic(&target, &text));
-    if let Err(e) = saved {
+    if let Err(e) = save_json(&target, &value) {
       errors.push(format!("{stem}: {e}"));
     }
   }

@@ -62,6 +62,8 @@ Inside `crates/gamersequalizer-daemon/src/`:
 | `shm_mapping.rs`  | The window <-> service shared-memory mapping                                    |
 | `flyout.rs`       | Tray flyout (left click on the icon); layout and drawing in `flyout/paint.rs`   |
 | `mixer_edits.rs`  | What the service changed in the mixer (tray flyout), for the window to adopt    |
+| `storage.rs`      | `%APPDATA%\GamersEqualizer`: profiles, atomic writes, JSON state files          |
+| `registry.rs`     | Registry reads (subkeys, string / DWORD / binary values)                        |
 | `win_audio/`      | Windows audio (WASAPI, COM), APO install and link, mixer, routing, sidetone     |
 | `output_eq/`      | Headphone / game / chat / media EQ layers, game and genre detection, AutoEQ     |
 | `sonar_importer/` | Import of SteelSeries Sonar profiles                                            |
