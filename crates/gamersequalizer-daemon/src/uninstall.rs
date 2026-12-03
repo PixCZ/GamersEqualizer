@@ -7,9 +7,9 @@
 //!   backups, the app's exe in Program Files (once it exited) and any temporary scripts staged
 //!   in `%LOCALAPPDATA%\GamersEqualizer\scripts`.
 //! - Start with Windows (`HKCU\...\Run`) and the notification registration (`notify.rs`).
-//! - Optionally the user's settings and profiles (`%APPDATA%\GamersEqualizer`, legacy
-//!   `%APPDATA%\OpenSonar`). This process and the background service keep files open there
-//!   (the log), so a hidden helper deletes them once every app process has exited.
+//! - Optionally the user's settings and profiles (`%APPDATA%\GamersEqualizer`). This process and
+//!   the background service keep files open there (the log), so a hidden helper deletes them once
+//!   every app process has exited.
 //!
 //! A copy in the folder the ZIP was unpacked to is the user's to delete.
 
@@ -21,7 +21,7 @@ use log::{info, warn};
 
 use crate::win_audio::apo_install::{self, ps_quote};
 
-const DATA_DIRS: [&str; 2] = ["GamersEqualizer", "OpenSonar"];
+const DATA_DIRS: [&str; 1] = ["GamersEqualizer"];
 /// No console window for the helper.
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// How long the helper waits for the app processes to exit before deleting anyway.
@@ -53,6 +53,7 @@ pub fn uninstall_all(remove_user_data: bool) -> Result<(), String> {
 }
 
 fn spawn_data_cleanup() -> Result<(), String> {
+  // Not `storage::app_data_dir`: its "." fallback would delete a folder in the current directory.
   let app_data = std::env::var_os("APPDATA").map(PathBuf::from).ok_or("APPDATA is not set")?;
   let dirs: Vec<PathBuf> = DATA_DIRS.iter().map(|d| app_data.join(d)).filter(|p| p.exists()).collect();
   if dirs.is_empty() {

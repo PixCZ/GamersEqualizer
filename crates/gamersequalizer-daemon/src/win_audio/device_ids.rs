@@ -8,7 +8,7 @@
 //! is a second identical device, not a new id).
 
 use super::endpoint_lock::AudioEndpointInfo;
-use crate::output_eq::settings::write_atomic;
+use crate::storage::{load_json, save_json, write_atomic};
 use log::{info, warn};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -20,20 +20,15 @@ pub const FILES_WITH_IDS: [&str; 3] = ["output_eq.json", "audio_settings.json", 
 /// Remembered endpoints: id -> name.
 pub type KnownDevices = BTreeMap<String, String>;
 
+/// A corrupt file is kept aside (`load_json`): the next save would otherwise destroy the only
+/// record of the old ids.
 pub fn load_known(profiles_dir: &Path) -> KnownDevices {
-  let path = profiles_dir.join(KNOWN_FILE);
-  let Ok(text) = std::fs::read_to_string(&path) else {
-    return KnownDevices::new();
-  };
-  serde_json::from_str(&text).unwrap_or_else(|e| {
-    warn!("[Devices] {} is corrupt ({e}), starting a new list", path.display());
-    KnownDevices::new()
-  })
+  load_json(&profiles_dir.join(KNOWN_FILE), "Devices")
 }
 
 pub fn save_known(profiles_dir: &Path, known: &KnownDevices) {
   let path = profiles_dir.join(KNOWN_FILE);
-  let saved = serde_json::to_string_pretty(known).map_err(std::io::Error::other).and_then(|t| write_atomic(&path, &t));
+  let saved = save_json(&path, known);
   if let Err(e) = saved {
     warn!("[Devices] could not save {}: {e}", path.display());
   }
@@ -182,6 +177,19 @@ mod tests {
     // Back on the first port: moves back.
     heal(&dir, &[dev("{old}", "Mic (USB)")]);
     assert_eq!(std::fs::read_to_string(dir.join("audio_settings.json")).unwrap(), r#"{"mic_device_id": "{old}"}"#);
+    let _ = std::fs::remove_dir_all(&dir);
+  }
+
+  #[test]
+  fn a_corrupt_device_list_is_kept_aside_before_the_next_save() {
+    let dir = std::env::temp_dir().join(format!("ge_device_ids_corrupt_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(KNOWN_FILE), "{ nope").unwrap();
+
+    assert!(load_known(&dir).is_empty());
+    save_known(&dir, &KnownDevices::from([("{new}".into(), "Mic".into())]));
+    assert_eq!(std::fs::read_to_string(dir.join(format!("{KNOWN_FILE}.corrupt"))).unwrap(), "{ nope");
     let _ = std::fs::remove_dir_all(&dir);
   }
 

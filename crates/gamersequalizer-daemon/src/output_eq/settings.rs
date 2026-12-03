@@ -1,10 +1,10 @@
 //! Output EQ settings, persisted as `%APPDATA%\GamersEqualizer\profiles\output_eq.json`.
 //! Missing or corrupt file -> defaults (logged); the app keeps running.
 
+use crate::storage::{load_json, save_json};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 pub const SETTINGS_FILE: &str = "output_eq.json";
 pub const GAME_INTENSITY_MIN: f32 = 0.0;
@@ -108,54 +108,11 @@ impl OutputEqSettings {
     }
   }
   pub fn load_or_default(path: &Path) -> Self {
-    let Ok(text) = std::fs::read_to_string(path) else {
-      return Self::default();
-    };
-    serde_json::from_str(&text).unwrap_or_else(|e| {
-      log::warn!("[OutputEq] {} is corrupt ({e}), using defaults", path.display());
-      keep_corrupt(path);
-      Self::default()
-    })
+    load_json(path, "OutputEq")
   }
 
-  /// Atomic (temp file + rename) so a crash never leaves half a file.
   pub fn save(&self, path: &Path) -> std::io::Result<()> {
-    write_atomic(path, &serde_json::to_string_pretty(self).map_err(std::io::Error::other)?)
-  }
-}
-
-/// The one way every settings / profile / cache file is written: a crash or power cut leaves
-/// the old file or the new one, never a half or empty one.
-/// - `sync_all` before `rename`: NTFS may keep the rename but not the data after a power cut.
-/// - The temp name carries the process id: the window and the service write some of the same
-///   files (`health.json`, `output_eq.json`), and a shared temp name mixed their bytes.
-pub fn write_atomic(path: &Path, content: impl AsRef<[u8]>) -> std::io::Result<()> {
-  if let Some(dir) = path.parent() {
-    std::fs::create_dir_all(dir)?;
-  }
-  let mut tmp_name = path.file_name().unwrap_or_default().to_os_string();
-  tmp_name.push(format!(".{}.tmp", std::process::id()));
-  let tmp: PathBuf = path.with_file_name(tmp_name);
-  let written = (|| {
-    let mut file = std::fs::File::create(&tmp)?;
-    file.write_all(content.as_ref())?;
-    file.sync_all()?;
-    drop(file);
-    std::fs::rename(&tmp, path)
-  })();
-  if written.is_err() {
-    let _ = std::fs::remove_file(&tmp);
-  }
-  written
-}
-
-/// A file that failed to parse is kept as `<name>.corrupt` (the last one) before defaults
-/// replace it on the next save, so the user's data can still be recovered by hand.
-pub fn keep_corrupt(path: &Path) {
-  let mut name = path.file_name().unwrap_or_default().to_os_string();
-  name.push(".corrupt");
-  if let Err(e) = std::fs::rename(path, path.with_file_name(name)) {
-    log::warn!("[Settings] could not keep the corrupt {}: {e}", path.display());
+    save_json(path, self)
   }
 }
 

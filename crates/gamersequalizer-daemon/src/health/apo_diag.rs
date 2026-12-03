@@ -27,10 +27,7 @@ pub struct RunStatus {
 impl RunStatus {
   /// Missing or unreadable -> nothing known (the window then claims nothing either way).
   pub fn load(dir: &Path) -> Self {
-    std::fs::read_to_string(dir.join(RUN_FILE))
-      .ok()
-      .and_then(|text| serde_json::from_str(&text).ok())
-      .unwrap_or_default()
+    load_json(&dir.join(RUN_FILE), "Health")
   }
 
   pub fn path(dir: &Path) -> PathBuf {
@@ -39,9 +36,7 @@ impl RunStatus {
 
   fn save(&self, dir: &Path) {
     let path = dir.join(RUN_FILE);
-    let result =
-      serde_json::to_string_pretty(self).map_err(std::io::Error::other).and_then(|json| write_atomic(&path, &json));
-    if let Err(e) = result {
+    if let Err(e) = save_json(&path, self) {
       warn!("[Health] could not save {}: {e}", path.display());
     }
   }

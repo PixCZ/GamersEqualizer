@@ -56,7 +56,7 @@ impl GameDetector {
     let current_clone = Arc::clone(&current_game);
 
     // Background worker to resolve HWND -> PID -> Image name without blocking the Win32 hook
-    std::thread::spawn(move || {
+    let resolver = std::thread::Builder::new().name("GamersEqualizer_GameResolve".into()).spawn(move || {
       let mut last_pid = 0u32;
 
       while let Ok(raw_hwnd) = raw_rx.recv() {
@@ -86,7 +86,10 @@ impl GameDetector {
       }
     });
 
-    Ok(Self { hook_thread_id, hook_thread: Some(hook_thread), rx: event_rx, current_game })
+    // Built first: on a failed spawn its Drop ends the hook thread again.
+    let detector = Self { hook_thread_id, hook_thread: Some(hook_thread), rx: event_rx, current_game };
+    resolver.map_err(|e| format!("game resolve thread: {e}"))?;
+    Ok(detector)
   }
 
   pub fn poll_event(&self) -> Option<GameForegroundEvent> {

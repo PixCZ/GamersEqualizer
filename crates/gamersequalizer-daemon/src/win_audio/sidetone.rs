@@ -23,7 +23,7 @@ use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoInitialize
 use windows::core::Interface;
 
 use super::in_use;
-use crate::output_eq::settings::write_atomic;
+use crate::storage::write_atomic;
 
 // ---------------------------------------------------------------------------------------
 // Constants
@@ -105,7 +105,7 @@ impl Store {
     self.pairs = match std::fs::read_to_string(&path) {
       Ok(text) => SidetonePairs::from_json(&text).unwrap_or_else(|e| {
         log::warn!("[Sidetone] {} is corrupt ({e}), ignoring it", path.display());
-        crate::output_eq::settings::keep_corrupt(&path);
+        crate::storage::keep_corrupt(&path);
         SidetonePairs::new()
       }),
       Err(e) => {

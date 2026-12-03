@@ -40,7 +40,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::output_eq::settings::{keep_corrupt, write_atomic};
+use crate::storage::{keep_corrupt, save_json};
 
 const FILE: &str = "ducking_lowered.json";
 /// At or below this a session is silent: nothing to lower.
@@ -396,9 +396,7 @@ impl LoweredFile {
         _ => Ok(()),
       }
     } else {
-      serde_json::to_string_pretty(&self.entries)
-        .map_err(std::io::Error::other)
-        .and_then(|json| write_atomic(&self.path, &json))
+      save_json(&self.path, &self.entries)
     };
     if let Err(e) = result {
       log::warn!("[Ducking] could not update {}: {e}", self.path.display());

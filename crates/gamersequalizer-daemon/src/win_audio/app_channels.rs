@@ -21,7 +21,7 @@ use std::time::{Duration, Instant, SystemTime};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::output_eq::settings::write_atomic;
+use crate::storage::{keep_corrupt, save_json};
 
 // ---------------------------------------------------------------------------------------
 // Constants
@@ -285,10 +285,7 @@ fn store_set<V: Serialize>(lock: &RwLock<Store<V>>, exe: &str, value: Option<V>,
   };
   GENERATION.fetch_add(1, Ordering::Relaxed);
   let Some(path) = store.path.clone().filter(|_| save) else { return };
-  let saved = serde_json::to_string_pretty(&store.overrides)
-    .map_err(std::io::Error::other)
-    .and_then(|text| write_atomic(&path, &text));
-  match saved {
+  match save_json(&path, &store.overrides) {
     Ok(()) => store.modified = modified(&path),
     Err(e) => log::error!("[AppChannels] saving {} failed: {e}", path.display()),
   }
@@ -339,7 +336,7 @@ impl<V: DeserializeOwned> Store<V> {
     self.overrides = match std::fs::read_to_string(&path) {
       Ok(text) => parse(&text).unwrap_or_else(|e| {
         log::warn!("[AppChannels] {} is corrupt ({e}), ignoring it", path.display());
-        crate::output_eq::settings::keep_corrupt(&path);
+        keep_corrupt(&path);
         BTreeMap::new()
       }),
       Err(_) => BTreeMap::new(),

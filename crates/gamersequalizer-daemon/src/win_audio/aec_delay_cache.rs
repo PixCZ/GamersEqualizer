@@ -8,7 +8,6 @@ use log::warn;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 const FILE_NAME: &str = "aec_delay_cache.json";
@@ -17,18 +16,18 @@ const ECHO_FILE_NAME: &str = "echo_strength_cache.json";
 
 /// `%APPDATA%\GamersEqualizer\aec_delay_cache.json`
 pub fn default_path() -> PathBuf {
-  app_dir().join(FILE_NAME)
+  crate::storage::app_data_dir().join(FILE_NAME)
 }
 
 /// `%APPDATA%\GamersEqualizer\voice_level_cache.json`, keyed by microphone id.
 pub fn leveler_path() -> PathBuf {
-  app_dir().join(LEVELER_FILE_NAME)
+  crate::storage::app_data_dir().join(LEVELER_FILE_NAME)
 }
 
 /// `%APPDATA%\GamersEqualizer\echo_strength_cache.json`, keyed like the delay (`key`). The
 /// same kind of map as the voice levels: read and written with `load_level` / `save_level`.
 pub fn echo_path() -> PathBuf {
-  app_dir().join(ECHO_FILE_NAME)
+  crate::storage::app_data_dir().join(ECHO_FILE_NAME)
 }
 
 /// Per microphone and output. The `|apo` suffix is kept: entries without it were measured against
@@ -64,10 +63,6 @@ pub fn forget_level(path: &Path, mic_id: &str) {
   }
 }
 
-pub(super) fn app_dir() -> PathBuf {
-  std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(".")).join("GamersEqualizer")
-}
-
 fn update<T: Serialize + DeserializeOwned>(path: &Path, key: &str, value: T) {
   let mut map = read_map::<T>(path);
   map.insert(key.to_string(), value);
@@ -75,27 +70,19 @@ fn update<T: Serialize + DeserializeOwned>(path: &Path, key: &str, value: T) {
 }
 
 fn write_map<T: Serialize>(path: &Path, map: &BTreeMap<String, T>) {
-  let result = serde_json::to_string_pretty(map)
-    .map_err(std::io::Error::other)
-    .and_then(|json| crate::output_eq::settings::write_atomic(path, &json));
-  if let Err(e) = result {
+  if let Err(e) = crate::storage::save_json(path, map) {
     warn!("[Cache] could not save {}: {}", path.display(), e);
   }
 }
 
 fn read_map<T: DeserializeOwned>(path: &Path) -> BTreeMap<String, T> {
-  match fs::read_to_string(path) {
-    Ok(text) => serde_json::from_str(&text).unwrap_or_else(|e| {
-      warn!("[Cache] {} is corrupt ({}), starting fresh", path.display(), e);
-      BTreeMap::new()
-    }),
-    Err(_) => BTreeMap::new(),
-  }
+  crate::storage::load_json(path, "Cache")
 }
 
 #[cfg(test)]
 mod tests {
   use super::*;
+  use std::fs;
 
   #[test]
   fn test_roundtrip_and_corrupt_file() {

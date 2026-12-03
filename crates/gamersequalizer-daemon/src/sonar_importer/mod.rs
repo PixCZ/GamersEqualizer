@@ -1,12 +1,11 @@
 pub mod converter;
 pub mod migrations;
 pub mod reader;
-pub mod storage;
 pub mod winsqlite;
 
+use crate::storage::ProfileStorage;
 pub use converter::convert_sonar_config;
 pub use reader::{DEFAULT_SONAR_DB_PATH, SonarDbReader};
-pub use storage::{DELETED_DIR, ProfileStorage};
 
 use gamersequalizer_common::profile::ParametricProfile;
 use log::warn;
@@ -68,6 +67,7 @@ fn profile_key(p: &ParametricProfile) -> String {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::storage::DELETED_DIR;
   use gamersequalizer_common::profile::VadType;
 
   #[test]

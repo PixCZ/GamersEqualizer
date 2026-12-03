@@ -26,6 +26,8 @@ pub(super) struct DeepFilterEngine {
 
 impl DeepFilterEngine {
   pub(super) fn load() -> Result<Self, String> {
+    // No post-filter: at beta 0.02 / 0.05 it adds 0.3-0.5 dB in pauses and loses 5-7 % more word
+    // endings (DEVLOG, Milestone 78).
     let params =
       RuntimeParams::default_with_ch(1).with_thresholds(DF_MIN_DB_THRESH, DF_MAX_DB_ERB_THRESH, DF_MAX_DB_DF_THRESH);
     let model = DfTract::new(DfParams::default(), &params).map_err(|e| format!("{e:#}"))?;

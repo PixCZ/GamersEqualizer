@@ -9,7 +9,7 @@ use std::io;
 use std::path::PathBuf;
 
 use crate::output_eq::same_profile_slot;
-use crate::sonar_importer::ProfileStorage;
+use crate::storage::ProfileStorage;
 use gamersequalizer_common::biquad::MAX_EQ_BANDS;
 use gamersequalizer_common::profile::{
   BiquadBand, FilterType, ParametricProfile, VadType, collapse_slopes, slots_used,
@@ -101,9 +101,9 @@ pub fn save_user_preset(storage: &ProfileStorage, profile: &ParametricProfile) -
   p.vad_type = VadType::Mic;
   p.is_custom = true;
   let path = user_file(storage, &p.name);
-  let p = crate::sonar_importer::storage::for_overwrite(&path, &p)?;
+  let p = crate::storage::for_overwrite(&path, &p)?;
   let json = serde_json::to_string_pretty(&p).map_err(io::Error::other)?;
-  crate::output_eq::settings::write_atomic(&path, &json)
+  crate::storage::write_atomic(&path, &json)
 }
 
 pub fn delete_user_preset(storage: &ProfileStorage, name: &str) -> io::Result<()> {
@@ -177,7 +177,7 @@ fn load_mic_profile(storage: &ProfileStorage) -> Option<ParametricProfile> {
     }
     Err(e) => {
       log::warn!("[MicEQ] {} is corrupt ({}), using defaults", path.display(), e);
-      crate::output_eq::settings::keep_corrupt(&path);
+      crate::storage::keep_corrupt(&path);
       None
     }
   }
@@ -185,14 +185,7 @@ fn load_mic_profile(storage: &ProfileStorage) -> Option<ParametricProfile> {
 
 pub(super) fn save_mic_profile(storage: &ProfileStorage, profile: &ParametricProfile) {
   let path = mic_profile_path(storage);
-  let result = (|| -> std::io::Result<()> {
-    if let Some(dir) = path.parent() {
-      std::fs::create_dir_all(dir)?;
-    }
-    let json = serde_json::to_string_pretty(profile).map_err(std::io::Error::other)?;
-    crate::output_eq::settings::write_atomic(&path, &json)
-  })();
-  if let Err(e) = result {
+  if let Err(e) = crate::storage::save_json(&path, profile) {
     log::warn!("[MicEQ] could not save {}: {}", path.display(), e);
   }
 }

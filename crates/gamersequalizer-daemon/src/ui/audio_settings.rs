@@ -3,7 +3,7 @@
 //! Written into a freshly created mapping before any DSP reads it; saved by the window when a
 //! value changes. Missing or corrupt file -> defaults, logged; the app keeps running.
 
-use crate::output_eq::settings::write_atomic;
+use crate::storage::{keep_corrupt, load_json, save_json, write_atomic};
 use crate::win_audio::ChatMixController;
 use gamersequalizer_common::shm::ShmHeader;
 use serde::{Deserialize, Serialize};
@@ -57,15 +57,7 @@ impl Default for AudioSettings {
 
 impl AudioSettings {
   pub fn load_or_default(dir: &Path) -> Self {
-    let path = dir.join(FILE);
-    match std::fs::read_to_string(&path) {
-      Ok(text) => serde_json::from_str(&text).unwrap_or_else(|e| {
-        log::warn!("[AudioSettings] {} is corrupt ({e}), using defaults", path.display());
-        crate::output_eq::settings::keep_corrupt(&path);
-        Self::default()
-      }),
-      Err(_) => Self::default(),
-    }
+    load_json(&dir.join(FILE), "AudioSettings")
   }
 
   /// Keys a newer version wrote stay in the file: this struct is rebuilt from shared memory, so
@@ -271,7 +263,7 @@ fn write_key(dir: &Path, key: &str, value: serde_json::Value) {
     Ok(bytes) => {
       serde_json::from_slice::<serde_json::Value>(&bytes).ok().filter(|v| v.is_object()).unwrap_or_else(|| {
         log::warn!("[AudioSettings] {} is corrupt, kept aside", path.display());
-        crate::output_eq::settings::keep_corrupt(&path);
+        keep_corrupt(&path);
         serde_json::json!({})
       })
     }
@@ -280,9 +272,7 @@ fn write_key(dir: &Path, key: &str, value: serde_json::Value) {
   if let Some(map) = all.as_object_mut() {
     map.insert(key.to_string(), value);
   }
-  let result =
-    serde_json::to_string_pretty(&all).map_err(std::io::Error::other).and_then(|json| write_atomic(&path, &json));
-  if let Err(e) = result {
+  if let Err(e) = save_json(&path, &all) {
     log::warn!("[AudioSettings] could not save {key} in {}: {e}", path.display());
   }
 }

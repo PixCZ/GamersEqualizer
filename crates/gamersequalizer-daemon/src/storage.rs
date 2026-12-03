@@ -1,8 +1,17 @@
+//! The app's files in `%APPDATA%\GamersEqualizer`: profiles and how every state file is written.
+
 use crate::output_eq::OutputLayer;
 use gamersequalizer_common::profile::{BiquadBand, ParametricProfile, VadType};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+
+/// `%APPDATA%\GamersEqualizer`, where every settings, profile, cache and log file lives.
+pub fn app_data_dir() -> PathBuf {
+  std::env::var_os("APPDATA").map_or_else(|| PathBuf::from("."), PathBuf::from).join("GamersEqualizer")
+}
 
 /// Deleted and replaced profiles are moved here (recoverable), flat: "<name>[.<unix time>].json".
 pub const DELETED_DIR: &str = "_deleted";
@@ -14,18 +23,7 @@ pub struct ProfileStorage {
 
 impl ProfileStorage {
   pub fn default_storage() -> Self {
-    let app_data = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-
-    let legacy_dir = app_data.join("OpenSonar").join("profiles");
-    let base_dir = app_data.join("GamersEqualizer").join("profiles");
-
-    // Seamless migration from legacy directory if present
-    if legacy_dir.exists() && !base_dir.exists() {
-      let _ = fs::create_dir_all(&base_dir);
-      let _ = copy_dir_all(&legacy_dir, &base_dir);
-    }
-
-    Self { base_dir }
+    Self { base_dir: app_data_dir().join("profiles") }
   }
 
   pub fn new(base_dir: impl Into<PathBuf>) -> Self {
@@ -129,10 +127,9 @@ impl ProfileStorage {
 fn write_profile(dir: &Path, profile: &ParametricProfile) -> io::Result<PathBuf> {
   let path = dir.join(format!("{}.json", ProfileStorage::sanitize_filename(&profile.name)));
   let profile = for_overwrite(&path, profile)?;
-  let json = serde_json::to_string_pretty(&profile).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
   // Not `File::create` + write: a power cut in between left a 0-byte file, and the profile
   // (and every binding to it) vanished from the UI. `write_atomic` also creates the folder.
-  crate::output_eq::settings::write_atomic(&path, &json)?;
+  save_json(&path, &profile)?;
   Ok(path)
 }
 
@@ -152,21 +149,56 @@ fn sanitize_profile(profile: &mut ParametricProfile) {
   }
 }
 
-fn copy_dir_all(src: &Path, dst: &Path) -> io::Result<()> {
-  if !dst.exists() {
-    fs::create_dir_all(dst)?;
+/// A state file: missing -> defaults; corrupt -> logged, kept aside (`keep_corrupt`), defaults.
+pub fn load_json<T: DeserializeOwned + Default>(path: &Path, tag: &str) -> T {
+  let Ok(text) = fs::read_to_string(path) else {
+    return T::default();
+  };
+  serde_json::from_str(&text).unwrap_or_else(|e| {
+    log::warn!("[{tag}] {} is corrupt ({e}), using defaults", path.display());
+    keep_corrupt(path);
+    T::default()
+  })
+}
+
+/// `value` as pretty JSON, written with `write_atomic`.
+pub fn save_json<T: Serialize + ?Sized>(path: &Path, value: &T) -> io::Result<()> {
+  write_atomic(path, serde_json::to_string_pretty(value).map_err(io::Error::other)?)
+}
+
+/// The one way every settings / profile / cache file is written: a crash or power cut leaves
+/// the old file or the new one, never a half or empty one.
+/// - `sync_all` before `rename`: NTFS may keep the rename but not the data after a power cut.
+/// - The temp name carries the process id: the window and the service write some of the same
+///   files (`health.json`, `output_eq.json`), and a shared temp name mixed their bytes.
+pub fn write_atomic(path: &Path, content: impl AsRef<[u8]>) -> io::Result<()> {
+  if let Some(dir) = path.parent() {
+    fs::create_dir_all(dir)?;
   }
-  for entry in fs::read_dir(src)? {
-    let entry = entry?;
-    let ty = entry.file_type()?;
-    let dest_path = dst.join(entry.file_name());
-    if ty.is_dir() {
-      copy_dir_all(&entry.path(), &dest_path)?;
-    } else {
-      let _ = fs::copy(entry.path(), dest_path);
-    }
+  let mut tmp_name = path.file_name().unwrap_or_default().to_os_string();
+  tmp_name.push(format!(".{}.tmp", std::process::id()));
+  let tmp: PathBuf = path.with_file_name(tmp_name);
+  let written = (|| {
+    let mut file = fs::File::create(&tmp)?;
+    file.write_all(content.as_ref())?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(&tmp, path)
+  })();
+  if written.is_err() {
+    let _ = fs::remove_file(&tmp);
   }
-  Ok(())
+  written
+}
+
+/// A file that failed to parse is kept as `<name>.corrupt` (the last one) before defaults
+/// replace it on the next save, so the user's data can still be recovered by hand.
+pub fn keep_corrupt(path: &Path) {
+  let mut name = path.file_name().unwrap_or_default().to_os_string();
+  name.push(".corrupt");
+  if let Err(e) = fs::rename(path, path.with_file_name(name)) {
+    log::warn!("[Settings] could not keep the corrupt {}: {e}", path.display());
+  }
 }
 
 /// `profile` as a save writes it over the file at `path`, every saver's last step.

@@ -112,8 +112,7 @@ pub fn set_debug_to_disk(on: bool) {
 }
 
 pub fn log_dir() -> PathBuf {
-  let app_data = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-  app_data.join("GamersEqualizer").join("logs")
+  crate::storage::app_data_dir().join("logs")
 }
 
 pub fn log_path() -> PathBuf {

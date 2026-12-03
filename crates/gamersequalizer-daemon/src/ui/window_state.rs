@@ -101,10 +101,7 @@ impl WindowTracker {
     let Some(g) = self.current.filter(|g| Some(*g) != self.saved) else {
       return;
     };
-    let result = serde_json::to_string_pretty(&g)
-      .map_err(std::io::Error::other)
-      .and_then(|json| crate::output_eq::settings::write_atomic(&self.path, &json));
-    match result {
+    match crate::storage::save_json(&self.path, &g) {
       Ok(()) => self.saved = Some(g),
       Err(e) => log::warn!("[Window] could not save {}: {e}", self.path.display()),
     }

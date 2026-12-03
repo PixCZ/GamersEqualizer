@@ -59,6 +59,17 @@ pub struct AudioSessionInfo {
   pub bus: AudioBus,
 }
 
+/// An app session on one output, as `app_sessions` found it.
+struct AppSession {
+  /// Session instance id (`pid:<pid>:<i>` when Windows gives none).
+  key: String,
+  /// Image path; empty when the process has exited or is protected.
+  path: String,
+  pid: u32,
+  volume: ISimpleAudioVolume,
+  bus: AudioBus,
+}
+
 /// One mixer channel: what the user (or an app) wants, and what this process last wrote to or
 /// saw in Windows, so an unchanged level touches no COM.
 #[derive(Debug, Clone, Copy)]
@@ -397,11 +408,6 @@ impl ChatMixController {
     self.apply_mix();
   }
 
-  /// See `app_channels::channel_for`.
-  pub fn classify_exe(&self, exe: &str) -> AudioBus {
-    classify(exe)
-  }
-
   /// Calculate effective multipliers for Game and Chat
   pub fn get_multipliers(&self) -> (f32, f32) {
     let b = self.balance;
@@ -538,22 +544,20 @@ impl ChatMixController {
     }
     let targets = self.session_targets();
     // SAFETY: the service loop's thread, COM initialized as MTA (`get_all_session_managers`).
-    let sessions: Vec<_> = unsafe { self.enumerate_active_sessions_raw() }
-      .into_iter()
-      .filter(|(_, path, _, _)| exe_name_of(path).eq_ignore_ascii_case(exe))
-      .collect();
+    let sessions: Vec<_> =
+      unsafe { app_sessions() }.into_iter().filter(|s| exe_name_of(&s.path).eq_ignore_ascii_case(exe)).collect();
     // One exe is on one channel (`classify`).
-    let Some(channel) = sessions.first().and_then(|(_, _, _, bus)| session_target(*bus, targets, 1.0)) else {
+    let Some(channel) = sessions.first().and_then(|s| session_target(s.bus, targets, 1.0)) else {
       return;
     };
-    let lowered = sessions.iter().any(|(key, _, _, _)| self.game_duck.is_lowered(key));
+    let lowered = sessions.iter().any(|s| self.game_duck.is_lowered(&s.key));
     let factor = if lowered { channel * self.duck_factor.clamp(0.0, 1.0) } else { channel };
     let app = app_volume_for(heard, factor);
     let mut stored = app_channels::app_volume(exe);
     stored.volume = app;
     app_channels::set_app_volume(exe, stored, save);
     let target = channel * app;
-    for (key, _, volume, _) in sessions {
+    for AppSession { key, volume, .. } in sessions {
       // A lowered session gets `target` as its base on the next pass (the generation moved) and
       // the reduction on top: `game_duck`'s rules stay the only ones writing it.
       if self.game_duck.is_lowered(&key) {
@@ -573,9 +577,9 @@ impl ChatMixController {
   pub fn set_app_mute(&self, exe: &str, muted: bool) {
     // SAFETY: the service loop's thread, COM initialized as MTA; interfaces enumerated just now.
     unsafe {
-      for (_, path, volume, _) in self.enumerate_active_sessions_raw() {
-        if exe_name_of(&path).eq_ignore_ascii_case(exe)
-          && let Err(e) = volume.SetMute(muted, std::ptr::null())
+      for s in app_sessions() {
+        if exe_name_of(&s.path).eq_ignore_ascii_case(exe)
+          && let Err(e) = s.volume.SetMute(muted, std::ptr::null())
         {
           log::debug!("[ChatMix] SetMute failed: {e}");
         }
@@ -602,7 +606,7 @@ impl ChatMixController {
     let mut seen = HashMap::with_capacity(self.session_set.len());
     // SAFETY: COM calls on interfaces enumerated just now.
     unsafe {
-      for (key, path, session_vol, bus) in self.enumerate_active_sessions_raw() {
+      for AppSession { key, path, volume: session_vol, bus, .. } in app_sessions() {
         let Some(target) = session_target(bus, targets, app_channels::volume_factor(exe_name_of(&path))) else {
           continue;
         };
@@ -626,19 +630,11 @@ impl ChatMixController {
             intents.insert(key.clone(), target);
             seen.insert(key, target);
           }
-          SessionAction::Set if bus == AudioBus::Game => {
-            // Written as usual; the intent also tells recovery the mixer's value is the user's.
-            intents.insert(key.clone(), target);
-            let current = session_vol.GetMasterVolume().unwrap_or(-1.0);
-            if (current - target).abs() > VOLUME_EPSILON
-              && let Err(e) = session_vol.SetMasterVolume(target, std::ptr::null())
-            {
-              log::debug!("[ChatMix] SetMasterVolume failed: {e}");
-              continue;
-            }
-            seen.insert(key, target);
-          }
           SessionAction::Set => {
+            if bus == AudioBus::Game {
+              // Written as usual; the intent also tells recovery the mixer's value is the user's.
+              intents.insert(key.clone(), target);
+            }
             let current = session_vol.GetMasterVolume().unwrap_or(-1.0);
             if (current - target).abs() > VOLUME_EPSILON
               && let Err(e) = session_vol.SetMasterVolume(target, std::ptr::null())
@@ -704,77 +700,56 @@ impl ChatMixController {
 
   /// Every app session on every output, one per process (the mixer tab, the tray flyout).
   pub fn list_active_sessions() -> Vec<AudioSessionInfo> {
-    let mut result = Vec::new();
     let mut seen_pids = HashSet::new();
-    // SAFETY: COM calls on the session interfaces from `get_all_session_managers` (which initializes COM on this
-    // thread), used only inside this block.
+    // SAFETY: COM calls on interfaces `app_sessions` enumerated just now on this thread.
     unsafe {
-      for manager in get_all_session_managers() {
-        if let Ok(enumerator) = manager.GetSessionEnumerator() {
-          let count = enumerator.GetCount().unwrap_or(0);
-          for i in 0..count {
-            if let Ok(control) = enumerator.GetSession(i)
-              && let Ok(control2) = control.cast::<IAudioSessionControl2>()
-              && let Ok(pid) = control2.GetProcessId()
-              && pid > 0
-              && !seen_pids.contains(&pid)
-            {
-              seen_pids.insert(pid);
-              let exe_name = get_exe_name_from_pid(pid).unwrap_or_else(|| format!("PID: {}", pid));
-              if is_own_exe(&exe_name) {
-                continue;
-              }
-              let bus = classify(&exe_name);
-              let mut vol = 1.0;
-              let mut muted = false;
-              if let Ok(vol_ctl) = control.cast::<ISimpleAudioVolume>() {
-                if let Ok(v) = vol_ctl.GetMasterVolume() {
-                  vol = v;
-                }
-                if let Ok(m) = vol_ctl.GetMute() {
-                  muted = m.as_bool();
-                }
-              }
-              result.push(AudioSessionInfo { pid, exe_name, volume: vol, is_muted: muted, bus });
-            }
-          }
-        }
-      }
+      app_sessions()
+        .into_iter()
+        // No name: the process has exited (Windows keeps its session for a while) or is protected.
+        // Either way a row named "PID: 1234" is nothing the user can recognise or act on.
+        .filter(|s| !s.path.is_empty() && seen_pids.insert(s.pid))
+        .map(|s| AudioSessionInfo {
+          pid: s.pid,
+          exe_name: exe_name_of(&s.path).to_string(),
+          volume: s.volume.GetMasterVolume().unwrap_or(1.0),
+          is_muted: s.volume.GetMute().is_ok_and(|m| m.as_bool()),
+          bus: s.bus,
+        })
+        .collect()
     }
-    result
   }
+}
 
-  /// (session instance id, exe path, volume control, channel) of every app session on every device.
-  unsafe fn enumerate_active_sessions_raw(&self) -> Vec<(String, String, ISimpleAudioVolume, AudioBus)> {
-    // SAFETY: the session interfaces come from `get_all_session_managers`, which initializes COM on this thread;
-    // the returned ones carry their own references.
-    unsafe {
-      let mut list = Vec::new();
-      for manager in get_all_session_managers() {
-        if let Ok(enumerator) = manager.GetSessionEnumerator() {
-          let count = enumerator.GetCount().unwrap_or(0);
-          for i in 0..count {
-            if let Ok(control) = enumerator.GetSession(i)
-              && let Ok(control2) = control.cast::<IAudioSessionControl2>()
-              && let Ok(pid) = control2.GetProcessId()
-              && pid > 0
-            {
-              let exe_path = get_exe_path_from_pid(pid).unwrap_or_default();
-              let exe_name = exe_name_of(&exe_path).to_string();
-              if is_own_exe(&exe_name) {
-                continue;
-              }
-              let bus = self.classify_exe(&exe_name);
-              let key = session_instance_id(&control2).unwrap_or_else(|| format!("pid:{pid}:{i}"));
-              if let Ok(vol_ctl) = control.cast::<ISimpleAudioVolume>() {
-                list.push((key, exe_path, vol_ctl, bus));
-              }
+/// Every app session on every output except this app's own.
+unsafe fn app_sessions() -> Vec<AppSession> {
+  // SAFETY: the session interfaces come from `get_all_session_managers`, which initializes COM on this thread;
+  // the returned ones carry their own references.
+  unsafe {
+    let mut list = Vec::new();
+    for manager in get_all_session_managers() {
+      if let Ok(enumerator) = manager.GetSessionEnumerator() {
+        let count = enumerator.GetCount().unwrap_or(0);
+        for i in 0..count {
+          if let Ok(control) = enumerator.GetSession(i)
+            && let Ok(control2) = control.cast::<IAudioSessionControl2>()
+            && let Ok(pid) = control2.GetProcessId()
+            && pid > 0
+          {
+            let path = get_exe_path_from_pid(pid).unwrap_or_default();
+            let exe_name = exe_name_of(&path);
+            if is_own_exe(exe_name) {
+              continue;
+            }
+            let bus = classify(exe_name);
+            let key = session_instance_id(&control2).unwrap_or_else(|| format!("pid:{pid}:{i}"));
+            if let Ok(volume) = control.cast::<ISimpleAudioVolume>() {
+              list.push(AppSession { key, path, pid, volume, bus });
             }
           }
         }
       }
-      list
     }
+    list
   }
 }
 
@@ -876,10 +851,6 @@ unsafe fn get_all_session_managers() -> Vec<IAudioSessionManager2> {
     }
     managers
   }
-}
-
-pub(crate) fn get_exe_name_from_pid(pid: u32) -> Option<String> {
-  get_exe_path_from_pid(pid).map(|path| exe_name_of(&path).to_string())
 }
 
 /// The process's image path (`\Device\HarddiskVolume3\...\game.exe`): one installed game, also
@@ -1020,25 +991,6 @@ mod tests {
     println!("Current Mic peak level: {:?}", mic_peak);
     assert!(master.is_some(), "Should be able to query system master volume on Windows");
     assert!(mic_peak.is_some(), "Should be able to query mic peak on Windows");
-  }
-
-  #[test]
-  #[ignore = "changes the real Windows mic volume; run manually: cargo test -- --ignored"]
-  fn test_set_realtek_mic_volume() {
-    let mic_id = "{0.0.1.00000000}.{cf0a2270-1885-4dd6-82a5-f636e9efadd5}";
-    let initial = get_endpoint_volume(mic_id).unwrap();
-    println!("Initial Realtek mic: {:?}", initial);
-
-    // Set to 1.0 (100% / +22.5 dB)
-    set_endpoint_volume(mic_id, 1.0);
-    let after_set = get_endpoint_volume(mic_id).unwrap();
-    println!("After setting to 1.0: {:?}", after_set);
-    assert!((after_set.0 - 1.0).abs() < 0.05);
-
-    // Restore to initial
-    set_endpoint_volume(mic_id, initial.0);
-    let restored = get_endpoint_volume(mic_id).unwrap();
-    println!("Restored to: {:?}", restored);
   }
 
   #[test]
