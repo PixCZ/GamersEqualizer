@@ -22,11 +22,10 @@ pub fn handover_target() -> Option<PathBuf> {
   (installed_at >= this_at).then_some(installed)
 }
 
-/// The exe "start with Windows" should run: the installed copy once there is one.
+/// The exe "start with Windows" should run: the installed copy once there is one, also when a
+/// dev build switches it on (a login must not start a half-done build next to the installed DLL).
 pub fn autostart_exe() -> Option<PathBuf> {
-  let this = std::env::current_exe().ok()?;
-  let installed = installed_exe().filter(|_| !this.parent().is_some_and(in_dev_tree));
-  Some(installed.unwrap_or(this))
+  installed_exe().or_else(|| std::env::current_exe().ok())
 }
 
 /// This exe still has to be installed: (installed copy's build time if any, this exe's).
