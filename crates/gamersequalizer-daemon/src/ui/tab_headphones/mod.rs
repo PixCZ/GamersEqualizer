@@ -127,8 +127,8 @@ pub fn render_tab_headphones(ui: &mut Ui, state: &mut AppState, win_audio: &mut 
 /// Automatic ChatMix, built like the voice leveler card: the switch (also on the mixer page) and how
 /// clearly the voice should stand out, which applies while the switch is on.
 fn ducking_card(ui: &mut Ui, state: &mut AppState, session_mode: bool) {
-  let unheard =
-    state.ducking_unheard(session_mode).and_then(|(game, mode)| super::tab_mixer::unheard_text(&game, mode));
+  let from_mix =
+    state.ducking_from_mix(session_mode).and_then(|(game, mode)| super::tab_mixer::from_mix_text(&game, mode));
   let Some(h) = state.shm_header() else { return };
   let on = h.duck_enabled.load(Ordering::Relaxed);
   theme::card(ui, |ui| {
@@ -144,7 +144,7 @@ fn ducking_card(ui: &mut Ui, state: &mut AppState, session_mode: bool) {
         }
       });
     });
-    if let Some((text, severity)) = unheard.filter(|_| on) {
+    if let Some((text, severity)) = from_mix.filter(|_| on) {
       theme::status_line(ui, severity, &text);
     }
     ui.add_enabled_ui(on, |ui| {

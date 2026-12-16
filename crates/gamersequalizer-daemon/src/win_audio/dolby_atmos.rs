@@ -70,6 +70,11 @@ impl SpatialFormat {
 
 /// Spatial sound on one output (full endpoint id), for the tray's setup check and the window.
 pub fn spatial_status(device_id: &str) -> SpatialAudioStatus {
+  // Windows says the stream is available also with spatial sound off (seen on 26300): the
+  // output's own selection decides when it can be read.
+  if selected_id(device_id) == Some(None) {
+    return SpatialAudioStatus::Disabled;
+  }
   // SAFETY: COM is initialized on the calling thread; the device is live for the call.
   unsafe {
     match super::mmdevice::device(device_id) {
@@ -100,9 +105,8 @@ unsafe fn device_status(device: &IMMDevice) -> SpatialAudioStatus {
 
 /// The spatial format running on one output (full endpoint id); None when off or unknown.
 pub fn active_format(device_id: &str) -> Option<SpatialFormat> {
-  let guid = endpoint_guid_of(device_id)?;
-  let key = format!("{RENDER_KEY}\\{guid}\\Properties");
-  let id = guid_at(&binary_value(HKEY_LOCAL_MACHINE, &key, ACTIVE_FORMAT_VALUE)?, ACTIVE_ID_AT)?;
+  let id = selected_id(device_id)??;
+  let key = properties_key(device_id)?;
   let name = (1..=MAX_OFFERED)
     .filter_map(|pid| binary_value(HKEY_LOCAL_MACHINE, &key, &format!("{OFFERED_FMTID},{pid}")))
     .filter_map(|blob| parse_offered(&blob))
@@ -110,6 +114,16 @@ pub fn active_format(device_id: &str) -> Option<SpatialFormat> {
     .map(|offered| offered.name)
     .unwrap_or_default();
   Some(SpatialFormat { id, name })
+}
+
+fn properties_key(device_id: &str) -> Option<String> {
+  Some(format!("{RENDER_KEY}\\{}\\Properties", endpoint_guid_of(device_id)?))
+}
+
+/// The renderer selected on the output: `Some(None)` = off, `None` = cannot be read.
+fn selected_id(device_id: &str) -> Option<Option<String>> {
+  let value = binary_value(HKEY_LOCAL_MACHINE, &properties_key(device_id)?, ACTIVE_FORMAT_VALUE)?;
+  Some(guid_at(&value, ACTIVE_ID_AT))
 }
 
 /// One entry of the offered list.

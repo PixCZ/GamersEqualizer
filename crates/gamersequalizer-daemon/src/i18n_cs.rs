@@ -979,12 +979,12 @@ pub static CS: &[(&str, &str)] = &[
   ("Game lowered by {} %", "Hra zeslabena o {} %"),
   ("Spatial sound: the whole game is lowered", "Prostorový zvuk: zeslabuje se celá hra"),
   (
-    "Automatic ChatMix cannot detect {} right now. Spatial sound bypasses per-app effects, and because Game and Chat have their own output devices, the app cannot lower the game as a whole either. It works when Game and Chat have no separate output devices (such as Sonar's).",
-    "Automatický ChatMix teď neslyší {}. Prostorový zvuk obchází efekty jednotlivých aplikací, a protože Hra a Chat mají vlastní výstupní zařízení, nejde hru zeslabit ani jako celek. Funguje to, když Hra a Chat samostatná výstupní zařízení nemají (například ta ze Sonaru).",
+    "Automatic ChatMix may not lower {} right now. With spatial sound a game can bypass per-app effects, and because Game and Chat have their own output devices, the app cannot lower the game as a whole either. It works when Game and Chat have no separate output devices (such as Sonar's).",
+    "Automatický ChatMix teď {} nemusí zeslabit. S prostorovým zvukem může hra obejít efekty jednotlivých aplikací, a protože Hra a Chat mají vlastní výstupní zařízení, nejde hru zeslabit ani jako celek. Funguje to, když Hra a Chat samostatná výstupní zařízení nemají (například ta ze Sonaru).",
   ),
   (
-    "Automatic ChatMix cannot detect {} right now. Spatial sound bypasses per-app effects, and without output EQ installed on this device, the app cannot monitor the main mix to lower the game. Install output EQ on this device to fix this.",
-    "Automatický ChatMix teď neslyší {}. Prostorový zvuk obchází efekty jednotlivých aplikací a bez výstupního EQ na tomto zařízení aplikace neslyší výsledný mix, takže hru nemůže zeslabit. Nainstalujte na toto zařízení výstupní EQ.",
+    "Automatic ChatMix may not lower {} right now. With spatial sound a game can bypass per-app effects, and without output EQ installed on this device, the app cannot monitor the main mix to lower the game. Install output EQ on this device to fix this.",
+    "Automatický ChatMix teď {} nemusí zeslabit. S prostorovým zvukem může hra obejít efekty jednotlivých aplikací a bez výstupního EQ na tomto zařízení aplikace neslyší výsledný mix, takže hru nemůže zeslabit. Nainstalujte na toto zařízení výstupní EQ.",
   ),
   ("the game", "hru"),
   ("Click to customize EQ curves for {}", "Kliknutím upravíte křivky EQ pro {}"),

@@ -440,9 +440,9 @@ fn balance_row(ui: &mut Ui, win_audio: &mut WinAudioSystem) {
 
 /// The Automatic ChatMix switch (the card on the output page has its strength too), with what it does
 /// on hover and, while it works, how far the game is lowered now, or what it does about a game it
-/// cannot hear at its stream. Saved with the other audio settings (`save_pending`). Whether it is on.
+/// lowers from the mix. Saved with the other audio settings (`save_pending`). Whether it is on.
 fn duck_row(ui: &mut Ui, state: &mut AppState, session_mode: bool) -> bool {
-  let unheard = state.ducking_unheard(session_mode).and_then(|(game, mode)| unheard_text(&game, mode));
+  let from_mix = state.ducking_from_mix(session_mode).and_then(|(game, mode)| from_mix_text(&game, mode));
   let Some(h) = state.shm_header() else { return false };
   let help = tr(
     "Smoothly lowers the game whenever someone speaks in chat and the game is drowning them out, then brings the game back up once they stop talking.",
@@ -458,7 +458,7 @@ fn duck_row(ui: &mut Ui, state: &mut AppState, session_mode: bool) -> bool {
       reduction_bar(ui, reduction.div_ceil(10).min(100));
     }
     // Last in the row and one line high, so what comes and goes there moves nothing else.
-    if let Some((text, severity)) = unheard.filter(|_| on) {
+    if let Some((text, severity)) = from_mix.filter(|_| on) {
       let (icon, color) = if severity == Severity::Warning {
         (icons::WARNING, theme::severity_color(ui, severity))
       } else {
@@ -495,20 +495,20 @@ fn reduction_bar(ui: &mut Ui, percent: u32) {
   resp.on_hover_text(trf("Game lowered by {} %", &[&percent]));
 }
 
-/// What Automatic ChatMix does about a `game` it cannot hear at its stream
-/// (`AppState::ducking_unheard`): lowered from the mix (information), or why not and what helps
-/// (warning). None while the game is heard at its stream. Also on the output page.
-pub(super) fn unheard_text(game: &str, mode: Mode) -> Option<(String, Severity)> {
+/// What Automatic ChatMix does about a `game` it lowers from the mix
+/// (`AppState::ducking_from_mix`): lowered from the mix (information), or why not and what helps
+/// (warning). None while the game is lowered at its stream. Also on the output page.
+pub(super) fn from_mix_text(game: &str, mode: Mode) -> Option<(String, Severity)> {
   let warning = |text: String| Some((text, Severity::Warning));
   match mode {
     Mode::Stream => None,
     Mode::Mix => Some((tr("Spatial sound: the whole game is lowered").to_string(), Severity::Info)),
     Mode::ChannelOutputs => warning(trf(
-      "Automatic ChatMix cannot detect {} right now. Spatial sound bypasses per-app effects, and because Game and Chat have their own output devices, the app cannot lower the game as a whole either. It works when Game and Chat have no separate output devices (such as Sonar's).",
+      "Automatic ChatMix may not lower {} right now. With spatial sound a game can bypass per-app effects, and because Game and Chat have their own output devices, the app cannot lower the game as a whole either. It works when Game and Chat have no separate output devices (such as Sonar's).",
       &[&game],
     )),
     Mode::NoReference => warning(trf(
-      "Automatic ChatMix cannot detect {} right now. Spatial sound bypasses per-app effects, and without output EQ installed on this device, the app cannot monitor the main mix to lower the game. Install output EQ on this device to fix this.",
+      "Automatic ChatMix may not lower {} right now. With spatial sound a game can bypass per-app effects, and without output EQ installed on this device, the app cannot monitor the main mix to lower the game. Install output EQ on this device to fix this.",
       &[&game],
     )),
   }

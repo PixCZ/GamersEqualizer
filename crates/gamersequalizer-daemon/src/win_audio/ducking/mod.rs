@@ -6,23 +6,23 @@
 //! - everything else runs from `Ducking::tick`, called by `apo_link` every 100 ms: the hand-edited
 //!   tuning (`tuning_file`), a Game or Chat session volume change (each game stream then learns its
 //!   lowering level again, `StreamSlot::duck_volume_epoch`), the reduction the window shows, and the
-//!   log: a change-only status line, failures, a game it cannot hear (`unheard`, also shown by the
-//!   window), the per-minute summary (`minute_summary`) and, with debug logging on, `debug_log`;
-//! - a game the APO cannot hear is lowered by the service through its session volume, from the
+//!   log: a change-only status line, failures, a game lowered from the mix (`from_mix`, also shown by
+//!   the window), the per-minute summary (`minute_summary`) and, with debug logging on, `debug_log`;
+//! - with spatial sound on, a game is lowered by the service through its session volume, from the
 //!   output mix (`mix`): `Ducking::tick_mix` at every reference tick, the depth folded into the
 //!   mixer's Game sessions by the service loop.
 //!
 //! Every log line starts with `[Ducking]`; levels and depths are dB with one decimal.
 
 mod debug_log;
+mod from_mix;
 mod minute_summary;
 mod mix;
 mod tuning_file;
-mod unheard;
 mod view;
 
+pub use from_mix::lowers_from_mix;
 pub use mix::{Mode, REFERENCE_MISSING, game_duck_factor, mix_fast, mix_subject, mode, set_session_mode};
-pub use unheard::{Evidence, UnheardWatch, playing_game_bands};
 
 use gamersequalizer_common::ducking::DuckSettings;
 use gamersequalizer_common::ducking::dbg::FLAG_FAILED;
@@ -56,9 +56,8 @@ pub struct Ducking {
   status: Option<Status>,
   summary: MinuteSummary,
   debug: DebugLog,
-  /// A game it cannot hear, and its name as logged (None: not logged).
-  unheard: UnheardWatch,
-  unheard_logged: Option<String>,
+  /// The game lowered from the mix, by the name logged (None: not logged).
+  from_mix_logged: Option<String>,
   mix: MixRun,
 }
 
@@ -85,8 +84,7 @@ impl Ducking {
       status: None,
       summary: MinuteSummary::default(),
       debug: DebugLog::default(),
-      unheard: UnheardWatch::default(),
-      unheard_logged: None,
+      from_mix_logged: None,
       mix: MixRun::new(),
     }
   }
@@ -94,7 +92,7 @@ impl Ducking {
   /// Every 100 ms. `h`: the service's mapping (settings in, the reduction out; mirrored into the
   /// APO's by `apo_link`). `table`: the APO's stream table, None while we don't drive the APO.
   pub fn tick(&mut self, h: &ShmHeader, table: Option<&StreamTable>) {
-    self.tuning.tick(h);
+    self.tuning.tick();
     let enabled = h.duck_enabled.load(Ordering::Relaxed);
     // Off, and an earlier tick has said so, cleared everything below and seen mix mode's last
     // reduction released: nothing left to read, format or log.
@@ -107,8 +105,15 @@ impl Ducking {
       _ => Vec::new(),
     };
     let settings = Settings::read(h, self.tuning.tuning());
-    let (unheard, name, key) = self.watch_unheard(h, enabled, table, &streams);
-    self.mix.set_unheard(unheard && table.is_some(), key);
+    let (from_mix, name, key) = self.watch_from_mix(h, enabled, table, &streams);
+    self.mix.set_from_mix(from_mix && table.is_some(), key);
+    // The one writer of the tuning. While the service lowers the game, the stream effect must not
+    // lower it a second time: its depth bound is 0.
+    let mut apo_tuning = *self.tuning.tuning();
+    if self.mix.mode() == Mode::Mix {
+      apo_tuning.max_depth_db = 0.0;
+    }
+    apo_tuning.write_to(h);
     self.log_status(enabled, &streams, &settings);
     // Mix mode's run joins the log as one more game stream ("(mix)"); the status line works on the
     // real streams only.
@@ -166,9 +171,9 @@ impl Ducking {
     self.mix.wants_reference()
   }
 
-  /// Whether the game cannot be heard at its stream (`unheard`), its name for the log and its store
-  /// key; one line when that starts and one when it ends.
-  fn watch_unheard(
+  /// Whether the game is lowered from the mix (`from_mix`), its name for the log and its store key;
+  /// one line when that starts and one when it ends.
+  fn watch_from_mix(
     &mut self,
     h: &ShmHeader,
     enabled: bool,
@@ -176,13 +181,8 @@ impl Ducking {
     streams: &[StreamView],
   ) -> (bool, String, Option<(String, String)>) {
     let (spatial_on, format) = spatial();
-    let bands = match (table.filter(|_| enabled), stream_router::now_hns()) {
-      (Some(table), Some(now)) => playing_game_bands(table, now),
-      _ => Vec::new(),
-    };
     let game = if enabled { h.read_active_game() } else { None };
-    let evidence = Evidence { enabled, spatial_on, game_bands: &bands };
-    let unheard = self.unheard.observe(Instant::now(), &evidence);
+    let from_mix = lowers_from_mix(enabled, spatial_on, table.zip(stream_router::now_hns()));
     let game_stream = streams.iter().find(|s| s.is_game);
     let paired = game_stream.map(|s| s.exe.as_str());
     let label = game.as_ref().map(|g| g.label.as_str());
@@ -190,19 +190,19 @@ impl Ducking {
     // while it plays) and its image path (the sessions the mixer may lower).
     let key = game_stream.map(|s| (s.exe.to_ascii_lowercase(), s.path.clone()));
     let name = paired.or(label).unwrap_or("the game").to_string();
-    match (unheard, self.unheard_logged.take()) {
+    match (from_mix, self.from_mix_logged.take()) {
       (true, None) => {
         let format = format.as_ref().map_or(String::new(), |f| format!(" ({f})"));
         info!(
-          "[Ducking] {name} cannot be heard: spatial sound{format} is on and the game sends its sound past the \
-           per-app effects; nothing to measure or lower at its stream"
+          "[Ducking] {name}: spatial sound{format} is on, so it is lowered as a whole through its volume, not at \
+           its stream"
         );
-        self.unheard_logged = Some(name.clone());
+        self.from_mix_logged = Some(name.clone());
       }
-      (false, Some(logged)) => info!("[Ducking] {logged} can be heard again"),
-      (_, logged) => self.unheard_logged = logged,
+      (false, Some(logged)) => info!("[Ducking] {logged}: no longer lowered through its volume"),
+      (_, logged) => self.from_mix_logged = logged,
     }
-    (unheard, name, key)
+    (from_mix, name, key)
   }
 
   fn log_status(&mut self, enabled: bool, streams: &[StreamView], settings: &Settings) {
@@ -267,11 +267,9 @@ fn mode_text(mode: Mode, spatial: Option<&str>) -> String {
   match mode {
     Mode::Stream => "mode stream".to_string(),
     Mode::Mix => format!("mode mix (spatial sound: {})", spatial.unwrap_or("on")),
-    Mode::ChannelOutputs => {
-      "mode none: the game plays past the per-app effects, and Game / Chat have their own outputs".to_string()
-    }
-    Mode::NoReference => "mode none: the game plays past the per-app effects, and the output mix does not reach the \
-                          service (no output EQ on that output?)"
+    Mode::ChannelOutputs => "mode none: spatial sound is on, and Game / Chat have their own outputs".to_string(),
+    Mode::NoReference => "mode none: spatial sound is on, and the output mix does not reach the service (no output \
+                          EQ on that output?)"
       .to_string(),
   }
 }

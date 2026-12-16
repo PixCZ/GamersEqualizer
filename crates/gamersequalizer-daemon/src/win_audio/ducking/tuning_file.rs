@@ -14,7 +14,6 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
 
 use gamersequalizer_common::ducking::DuckTuning;
-use gamersequalizer_common::shm::ShmHeader;
 
 const FILE_NAME: &str = "duck_tuning.json";
 const CHECK_INTERVAL: Duration = Duration::from_secs(2);
@@ -48,8 +47,8 @@ impl TuningFile {
     &self.tuning
   }
 
-  /// Re-reads the file when it changed (looked at every 2 s) and publishes the tuning to `h`.
-  pub fn tick(&mut self, h: &ShmHeader) {
+  /// Re-reads the file when it changed (looked at every 2 s).
+  pub fn tick(&mut self) {
     if self.last_check.is_some_and(|t| t.elapsed() < CHECK_INTERVAL) {
       return;
     }
@@ -58,8 +57,6 @@ impl TuningFile {
     if self.seen != Some(stamp) {
       self.reload(stamp);
     }
-    // Idempotent (bumps the version only on a change); also covers a freshly created mapping.
-    self.tuning.write_to(h);
   }
 
   fn reload(&mut self, stamp: Stamp) {

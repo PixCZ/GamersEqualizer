@@ -1,5 +1,5 @@
-//! Mix mode: a game the APO cannot hear at its stream (`unheard`: with spatial sound on it plays
-//! past the per-app effects) is lowered by the service instead, through the Game channel's
+//! Mix mode: with spatial sound on (`from_mix`: a game can then play past the per-app effects) the
+//! service lowers the game instead of the stream APO, through the Game channel's
 //! per-app session volume, which Windows applies before the spatial renderer. The game is
 //! measured in the output mix (the speaker reference the output APO writes, the same ring the echo
 //! canceller reads), with the chat's level taken out while it sounds (`MixDucker`); the cut
@@ -56,10 +56,10 @@ pub enum Mode {
   Stream,
   /// The service, through the game's session volume, from the output mix.
   Mix,
-  /// Neither: the game plays past the per-app effects and the Game / Chat channels have their own
+  /// Neither: spatial sound is on and the Game / Chat channels have their own
   /// outputs, so the session volumes are not the mixer's.
   ChannelOutputs,
-  /// Neither: the game plays past the per-app effects and the output mix does not reach the
+  /// Neither: spatial sound is on and the output mix does not reach the
   /// service (no output effect on that output).
   NoReference,
 }
@@ -89,8 +89,8 @@ pub struct MixRun {
   pending: Option<(String, String)>,
   /// What `SUBJECT` says now.
   published: Option<String>,
-  /// The rule says the game cannot be heard at its stream (set every 100 ms by `Ducking::tick`).
-  unheard: bool,
+  /// The rule says the game is lowered from the mix (set every 100 ms by `Ducking::tick`).
+  from_mix: bool,
   cursor: RingCursor,
   frames: Vec<f32>,
   last_frames_at: Option<Instant>,
@@ -144,9 +144,9 @@ pub fn mix_fast() -> bool {
   FAST.load(Ordering::Relaxed)
 }
 
-/// Who lowers the game. Mix only for a game the APO cannot hear: never both at once.
-pub fn mode(unheard: bool, session_mode: bool, reference_flowing: bool) -> Mode {
-  match (unheard, session_mode, reference_flowing) {
+/// Who lowers the game. In mix mode the stream APO is told a depth of 0: never both at once.
+pub fn mode(from_mix: bool, session_mode: bool, reference_flowing: bool) -> Mode {
+  match (from_mix, session_mode, reference_flowing) {
     (false, _, _) => Mode::Stream,
     (true, false, _) => Mode::ChannelOutputs,
     (true, true, false) => Mode::NoReference,
@@ -185,7 +185,7 @@ impl MixRun {
       path: None,
       pending: None,
       published: None,
-      unheard: false,
+      from_mix: false,
       cursor: RingCursor::default(),
       frames: Vec::new(),
       last_frames_at: None,
@@ -199,11 +199,11 @@ impl MixRun {
     }
   }
 
-  /// Every 100 ms from `Ducking::tick`: whether the game cannot be heard at its stream, and which
+  /// Every 100 ms from `Ducking::tick`: whether the game is lowered from the mix, and which
   /// (the paired game stream's exe, lowercase). The subject stays while nothing names another.
-  pub fn set_unheard(&mut self, unheard: bool, subject: Option<(String, String)>) {
-    self.unheard = unheard;
-    if let Some((key, path)) = subject.filter(|_| unheard) {
+  pub fn set_from_mix(&mut self, from_mix: bool, subject: Option<(String, String)>) {
+    self.from_mix = from_mix;
+    if let Some((key, path)) = subject.filter(|_| from_mix) {
       if self.depth_db > 0.0 && self.key.as_ref().is_some_and(|k| *k != key) {
         self.pending = Some((key, path));
       } else {
@@ -214,7 +214,7 @@ impl MixRun {
 
   /// The speaker reference is needed (`aec_reference` asks the output APO to write it).
   pub fn wants_reference(&self) -> bool {
-    self.unheard && SESSION_MODE.load(Ordering::Relaxed)
+    self.from_mix && SESSION_MODE.load(Ordering::Relaxed)
   }
 
   pub fn mode(&self) -> Mode {
@@ -247,7 +247,7 @@ impl MixRun {
       self.last_frames_at = Some(now);
     }
     let reference = self.last_frames_at.is_some_and(|t| now.duration_since(t) < REFERENCE_MISSING);
-    self.mode = mode(self.unheard && settings.enabled, SESSION_MODE.load(Ordering::Relaxed), reference);
+    self.mode = mode(self.from_mix && settings.enabled, SESSION_MODE.load(Ordering::Relaxed), reference);
     let game = self.key.as_ref().map(|key| {
       self
         .games
@@ -434,14 +434,14 @@ mod tests {
   #[test]
   fn the_subject_stays_and_its_ducker_survives_a_pause() {
     let mut run = MixRun::new();
-    run.set_unheard(true, Some(("game.exe".into(), r"\Device\HarddiskVolume3\game.exe".into())));
+    run.set_from_mix(true, Some(("game.exe".into(), r"\Device\HarddiskVolume3\game.exe".into())));
     let tuning = DuckTuning::default();
     let settings = DuckSettings { enabled: true, strength: 0.5, game_gain: 1.0, chat_gain: 1.0 };
     // No mapping: not mix mode, but the game's run exists and survives pauses.
     run.step(None, &settings, &tuning, (1.0, 1.0));
-    run.set_unheard(false, None); // a menu sound through the stream: paused
+    run.set_from_mix(false, None); // a menu sound through the stream: paused
     run.step(None, &settings, &tuning, (1.0, 1.0));
-    run.set_unheard(true, None); // back, and nothing names another game
+    run.set_from_mix(true, None); // back, and nothing names another game
     run.step(None, &settings, &tuning, (1.0, 1.0));
     assert_eq!(run.key.as_deref(), Some("game.exe"));
     assert_eq!(run.games.len(), 1);

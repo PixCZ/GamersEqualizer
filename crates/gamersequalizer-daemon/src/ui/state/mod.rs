@@ -2,7 +2,7 @@ use crate::mixer_edits::{OUTPUT_PICK_VALID, is_picked_output};
 pub use crate::output_eq::{OutputEq, OutputLayer};
 use crate::shm_mapping::open_or_create_shm;
 use crate::storage::ProfileStorage;
-use crate::win_audio::ducking::{self, UnheardWatch};
+use crate::win_audio::ducking;
 use crate::win_audio::stream_router;
 use crate::win_audio::{AudioEndpointInfo, ChatMixController, EndpointLockManager, SpatialAudioStatus, SpatialFormat};
 use gamersequalizer_common::biquad::MAX_EQ_BANDS;
@@ -28,7 +28,7 @@ pub use mic_status::*;
 const AEC_HISTORY_LEN: usize = 600;
 /// How often the window looks whether Automatic ChatMix can hear the game (a walk of the stream
 /// table's atomics).
-const UNHEARD_RECHECK: std::time::Duration = std::time::Duration::from_millis(500);
+const FROM_MIX_RECHECK: std::time::Duration = std::time::Duration::from_millis(500);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ActiveTab {
@@ -91,11 +91,12 @@ pub struct AppState {
   /// The APO mapping, read-only here: how many app streams each channel has (opened lazily).
   apo_view: Option<SharedMemoryClient>,
   apo_view_tried: Option<std::time::Instant>,
-  /// A game Automatic ChatMix cannot hear (`ducking_unheard`), looked at every `UNHEARD_RECHECK`.
-  duck_unheard: UnheardWatch,
-  duck_unheard_at: Option<std::time::Instant>,
+  /// Automatic ChatMix lowers the game from the mix (`ducking_from_mix`), looked at every
+  /// `FROM_MIX_RECHECK`.
+  duck_from_mix: bool,
+  duck_from_mix_at: Option<std::time::Instant>,
   /// The speaker reference's writer beat and when it last moved, or was first seen while the game
-  /// cannot be heard (mix mode can hear the mix).
+  /// is lowered from the mix (mix mode measures there).
   ref_beat_seen: Option<(u32, std::time::Instant)>,
 
   pub available_mic_profiles: Vec<super::mic_presets::MicPreset>,
@@ -176,8 +177,8 @@ impl AppState {
       mic_profile,
       apo_view: None,
       apo_view_tried: None,
-      duck_unheard: UnheardWatch::default(),
-      duck_unheard_at: None,
+      duck_from_mix: false,
+      duck_from_mix_at: None,
       ref_beat_seen: None,
       available_mic_profiles,
       profile_bar: Default::default(),
@@ -229,25 +230,23 @@ impl AppState {
     )
   }
 
-  /// A game Automatic ChatMix cannot hear at its stream (its name, or "the game") and what the
+  /// A game Automatic ChatMix lowers from the mix (its name, or "the game") and what the
   /// service does about it (`ducking::mode`: lowered from the mix, or why not), by the rules the
   /// service runs: atomics and the spatial status the header already polls, looked at every
-  /// `UNHEARD_RECHECK`, so it is cheap in the paint path. `session_mode`: the mixer owns the per-app
+  /// `FROM_MIX_RECHECK`, so it is cheap in the paint path. `session_mode`: the mixer owns the per-app
   /// session volumes (no own Game / Chat outputs).
-  pub fn ducking_unheard(&mut self, session_mode: bool) -> Option<(String, ducking::Mode)> {
-    if self.duck_unheard_at.is_none_or(|t| t.elapsed() >= UNHEARD_RECHECK) {
-      self.duck_unheard_at = Some(std::time::Instant::now());
+  pub fn ducking_from_mix(&mut self, session_mode: bool) -> Option<(String, ducking::Mode)> {
+    if self.duck_from_mix_at.is_none_or(|t| t.elapsed() >= FROM_MIX_RECHECK) {
+      self.duck_from_mix_at = Some(std::time::Instant::now());
       // Without the service nothing is paired or lowered: nothing to say.
       let enabled =
         self.is_daemon_active() && self.shm_header().is_some_and(|h| h.duck_enabled.load(Ordering::Relaxed));
-      let bands = match (self.apo_view().filter(|_| enabled), stream_router::now_hns()) {
-        (Some(apo), Some(now)) => ducking::playing_game_bands(&apo.layout().streams, now),
-        _ => Vec::new(),
-      };
-      let evidence = ducking::Evidence { enabled, spatial_on: self.spatial_status.is_active(), game_bands: &bands };
-      self.duck_unheard.observe(std::time::Instant::now(), &evidence);
+      let spatial_on = self.spatial_status.is_active();
+      let apo = self.apo_view().filter(|_| enabled);
+      let streams = apo.map(|apo| &apo.layout().streams).zip(stream_router::now_hns());
+      self.duck_from_mix = ducking::lowers_from_mix(enabled, spatial_on, streams);
     }
-    if !self.duck_unheard.unheard() {
+    if !self.duck_from_mix {
       self.ref_beat_seen = None;
       return None;
     }

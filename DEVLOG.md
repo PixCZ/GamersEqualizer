@@ -4723,3 +4723,20 @@ vs `21.6 %` lost > 6 dB in `near_pause`) and CPU (`~7 %` vs `~2-3 %` of a core).
 
 Not done: fine-tuning DFN3 on keyboard noise (GPU, days, uncertain: DPDFNet's lead looks like
 architecture, it trained on common public noise sets).
+
+## Milestone 79: Automatic ChatMix under spatial sound lowers every game from the mix (2026-12-16)
+
+Live call, Path of Exile 2 (no Atmos of its own) with Dolby Atmos for Headphones on the headphones.
+
+- The window showed the lowering and nothing was audible. The game's stream was not silent, so the
+  "cannot be heard" rule (digital silence) never fired; the stream often read 10-20 dB below the
+  output mix, so most of the game very likely went past the stream effect. Now spatial sound plus a
+  playing game is enough for mix mode (`ducking::lowers_from_mix`), and the stream APO gets a depth
+  bound of 0 meanwhile. Heard: works, at 50 % rather strong (17 dB).
+- Spatial sound read as on while it was off on every output:
+  `IsSpatialAudioStreamAvailable` answers yes there too. The output's own selection (registry) now
+  decides when it can be read. Harmless before, because the old rule also needed silence.
+- Spatial sound off, stream mode, full band: heard and fine.
+- Tried and dropped: lowering only the speech band at the stream (the cut of Milestone 65, never
+  heard until now). At the 18 dB bound the friend still could not be understood over the game.
+

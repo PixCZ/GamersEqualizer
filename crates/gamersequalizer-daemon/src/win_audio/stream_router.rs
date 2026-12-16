@@ -13,8 +13,8 @@
 //! Unpaired streams (just started, or several silent ones) stay on `StreamBus::None`:
 //! pass-through, i.e. headphone + game EQ from the output APO, as before. A game whose audio
 //! bypasses per-stream effects (Atmos spatial objects) plays silence at its stream and its meter:
-//! it is paired with the one silent stream when it is the only silent Game session (the evidence
-//! `ducking::unheard` needs to switch to mix mode).
+//! it is paired with the one silent stream when it is the only silent Game session (mix mode
+//! needs a playing game stream, `ducking::lowers_from_mix`).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
