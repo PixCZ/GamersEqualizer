@@ -80,9 +80,6 @@ moved code keeps its validation; a shortcut gets a comment with its limit. Never
 validation, data-loss handling, security, accessibility or anything asked for. End with 1–2 lines on
 what was skipped, unchecked or risky.
 
-Navigating code: CodeGraph (MCP server in `.mcp.json`); prefer `codegraph_explore` over grep + reading
-whole files. After large refactors `npm run graph:sync`; first time `npm run graph:init`.
-
 ## Delegation (Claude Code): cheap models run, the main session decides
 
 Output of builds, tests, benchmarks and logs never goes into the main context. A Haiku subagent runs it
