@@ -275,7 +275,9 @@ fn a_fight_growing_louder_while_lowered_raises_the_level() {
     rig.run(0.4, FIGHT, 0.0);
   }
   let st = rig.ducker.status();
-  assert!(start.depth_db > 0.5 && st.depth_db > start.depth_db + 5.0, "{} -> {}", start.depth_db, st.depth_db);
+  // Up to the raise hysteresis short of what the fight needs.
+  let more = 5.0 - crate::ducking::gain::RAISE_HYSTERESIS_DB;
+  assert!(start.depth_db > 0.5 && st.depth_db > start.depth_db + more, "{} -> {}", start.depth_db, st.depth_db);
 }
 
 #[test]

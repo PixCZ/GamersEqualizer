@@ -62,7 +62,10 @@ fn a_quiet_talker_answering_a_loud_one_ducks_within_a_second() {
   assert_eq!(peak(&loud), 0.0, "the loud talker is above the game");
   assert!(quiet[100] > 5.0, "lowered one second in: {}", quiet[100]);
   let full = -22.0 + 30.0 + DEFAULT.strength * T.max_margin_db;
-  assert!((quiet.last().unwrap() - full).abs() < 0.5, "{quiet:?}");
+  // The need grows while the spurt level falls to the quiet talker's: the level follows in steps
+  // of the hysteresis and may end up to that short of it.
+  let last = *quiet.last().unwrap();
+  assert!(last < full + 0.5 && full - last < RAISE_HYSTERESIS_DB + 0.5, "{last} for {full}");
 }
 
 // --- Two levels: 0 while nobody talks, the lowering level while someone does ---
@@ -105,17 +108,34 @@ fn a_louder_fight_raises_the_level_by_what_it_needs_more() {
 }
 
 #[test]
-fn ten_minutes_of_audible_calm_lower_the_level_by_one_db_and_the_next_fight_raises_it_again() {
+fn audible_calm_lowers_the_level_by_one_db_in_ten_minutes_and_the_next_fight_raises_it_again() {
   let mut gain = DuckGain::default();
   let before = sentence_at(&mut gain, -22.0, -30.0);
   drive(&mut gain, 600.0, -60.0, |_| false);
   assert!((before - gain.level_db - 1.0).abs() < 0.05, "1 dB in 10 minutes: {before} -> {}", gain.level_db);
-  // A calm sentence is lowered by the level it had less that dB: not noticed.
+  // Another 10 minutes: 2 dB, past the raise hysteresis (1 dB, which a 1 dB loss only touches).
+  drive(&mut gain, 600.0, -60.0, |_| false);
+  // A calm sentence is lowered by the level it had less those dB: not noticed.
   let calm = sentence_at(&mut gain, -60.0, -30.0);
-  assert!((before - calm - 1.0).abs() < 0.1, "{before} -> {calm}");
-  // The same fight again needs the full level: raised by about that dB, the only audible move.
+  assert!((before - calm - 2.0).abs() < 0.1, "{before} -> {calm}");
+  // The same fight again needs the full level: raised by about that, the only audible move.
   let again = sentence_at(&mut gain, -22.0, -30.0);
   assert!((again - before).abs() < 0.05, "{before} -> {again}");
+}
+
+#[test]
+fn a_game_growing_louder_bit_by_bit_raises_the_level_in_steps_of_at_least_1_db() {
+  // Regression (2026-12-17): every hundredth of a dB more need raised the level, each time a new
+  // ramp and, in mix mode, session volume writes.
+  let mut gain = DuckGain::default();
+  drive(&mut gain, 5.0, -30.0, |_| false);
+  let mut levels = Vec::new();
+  for step in 0..=40 {
+    drive_levels(&mut gain, 0.2, -30.0 + 0.1 * step as f32, |_| Some(-30.0));
+    levels.push(gain.level_db);
+  }
+  let rises: Vec<f32> = levels.windows(2).map(|w| w[1] - w[0]).filter(|d| *d > 0.0).collect();
+  assert!(!rises.is_empty() && rises.iter().all(|d| *d >= RAISE_HYSTERESIS_DB), "{rises:?}");
 }
 
 #[test]

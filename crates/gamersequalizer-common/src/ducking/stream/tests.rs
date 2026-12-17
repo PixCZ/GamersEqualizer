@@ -439,7 +439,8 @@ fn a_gap_in_the_stream_starts_the_level_over() {
   rig.run(0.5, 0.0, FIGHT);
   let after = rig.sentence(2.0, LOUD_VOICE, FIGHT);
   let (a, b) = (before.last().unwrap(), after.last().unwrap());
-  assert!((a - b).abs() < 0.5, "{a} vs {b}");
+  // Learned anew: where in the raise hysteresis the level ends depends on the sentence.
+  assert!((a - b).abs() < crate::ducking::gain::RAISE_HYSTERESIS_DB + 0.5, "{a} vs {b}");
 }
 
 // --- A session volume change, from the service ---

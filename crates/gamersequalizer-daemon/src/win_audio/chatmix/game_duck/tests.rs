@@ -88,11 +88,36 @@ fn a_reduction_from_the_users_level_ends_exactly_there_every_time() {
 fn a_ramp_writes_only_steps_of_0_2_db() {
   let (mut g, t) = (GameDuck::default(), Instant::now());
   let mut s = [fake("s1", GAME, 0.6)];
-  // 40 passes of 0.15 dB each: the first and then every second one is worth a write.
+  // 40 passes of 0.15 dB each, `WRITE_EVERY` apart: the first and then every second one is worth
+  // a write.
   for i in 1..=40 {
-    pass(&mut g, t, &mut s, Some(GAME), factor(0.15 * i as f32), None);
+    pass(&mut g, t + WRITE_EVERY * i, &mut s, Some(GAME), factor(0.15 * i as f32), None);
   }
   assert_eq!(s[0].writes.len(), 20);
+}
+
+#[test]
+fn a_ramp_writes_at_most_ten_times_a_second() {
+  // Regression (2026-12-17): the release (4 dB/s, 0.2 dB per 50 ms pass) wrote every pass.
+  let (mut g, t0) = (GameDuck::default(), Instant::now());
+  let mut s = [fake("s1", GAME, 0.6)];
+  let at = |i: u64| t0 + Duration::from_millis(50 * i);
+  // Onset: 2 dB per 50 ms pass to 16 dB: every second pass written.
+  for i in 0..8 {
+    pass(&mut g, at(i), &mut s, Some(GAME), factor(2.0 * (i + 1) as f32), None);
+  }
+  assert_eq!(s[0].writes.len(), 4);
+  // Release: 0.2 dB per pass for 4 s, then the end.
+  for i in 0..80 {
+    pass(&mut g, at(8 + i), &mut s, Some(GAME), factor(16.0 - 0.2 * (i + 1) as f32), None);
+  }
+  let release = s[0].writes.len() - 4;
+  assert!((38..=41).contains(&release), "{release}");
+  // Past the onset's last step, the release comes back up in steps of about 0.4 dB.
+  let steps: Vec<f32> = s[0].writes.windows(2).skip(5).map(|w| 20.0 * (w[1] / w[0]).log10()).collect();
+  assert!(steps.iter().all(|db| *db > 0.0 && *db < 0.45), "smooth: {steps:?}");
+  pass(&mut g, at(90), &mut s, Some(GAME), 1.0, None);
+  assert_eq!(s[0].volume, 0.6, "back exactly at the base");
 }
 
 #[test]
@@ -144,7 +169,7 @@ fn another_programs_level_mid_reduction_is_overwritten_known_limit() {
   let mut s = [fake("s1", GAME, 0.6)];
   pass(&mut g, t, &mut s, Some(GAME), factor(6.0), None);
   s[0].volume = 0.3;
-  pass(&mut g, t, &mut s, Some(GAME), factor(9.0), None);
+  pass(&mut g, t + WRITE_EVERY, &mut s, Some(GAME), factor(9.0), None);
   assert_eq!(s[0].volume, 0.6 * factor(9.0), "overwritten");
   pass(&mut g, t, &mut s, Some(GAME), 1.0, None);
   assert_eq!(s[0].volume, 0.6);

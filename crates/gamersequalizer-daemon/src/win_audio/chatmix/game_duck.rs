@@ -8,8 +8,8 @@
 //!    muted session or a base at or below 0.001 is not lowered. The state file gets the exe's entry
 //!    before the first write, then `base x f` is written.
 //! 2. While lowered: a value the mixer intends for the session (its fader, balance, mute) replaces
-//!    the base, as if there were no reduction; `base x f` is written on a step of 0.2 dB or more,
-//!    and always when the base changed. No reads: a level another program sets meanwhile is
+//!    the base, as if there were no reduction; `base x f` is written on a step of 0.2 dB or more
+//!    (at most every 100 ms), and always when the base changed. No reads: a level another program sets meanwhile is
 //!    overwritten, and the level from before the reduction comes back (known limit).
 //! 3. End (`f` back to 1, the session is no longer the subject's, or it left the Game channel):
 //!    exactly the base, always.
@@ -49,6 +49,11 @@ const SILENT: f32 = 0.001;
 const MARGIN: f32 = 0.005;
 /// A lowered session moves in steps of at least this (dB): finer ones are not heard but cost a call.
 const STEP_DB: f32 = 0.2;
+/// A lowered session's ramp is written at most this often. Each write to another app's session
+/// costs Windows thousands of kernel ETW events (2026-12-17: 3,000 for Brave, 5,400 for Path of
+/// Exile 2, drained at about 5,000/s); the release at 0.2 dB per 50 ms pass wrote 20 times a second
+/// and a long call exhausted the PC's memory.
+const WRITE_EVERY: Duration = Duration::from_millis(100);
 /// A moved base reaches the file at most this often.
 const BASE_SAVE_EVERY: Duration = Duration::from_secs(5);
 
@@ -81,6 +86,8 @@ struct Lowered {
   path: String,
   base: f32,
   written: f32,
+  /// When the last write was planned (`WRITE_EVERY`).
+  written_at: Instant,
 }
 
 /// The state file: raw entries (unknown fields and unreadable entries survive), keyed by exe path
@@ -193,14 +200,19 @@ impl GameDuck {
         l.base = i;
       }
       let (base, written) = (l.base, l.written);
+      let target = base * factor;
+      let paced = now.saturating_duration_since(l.written_at) >= WRITE_EVERY;
+      let write = moved || (paced && step_due(written, target));
+      if lowering && write {
+        l.written_at = now;
+      }
       if moved {
         self.store_largest_base(now, path);
       }
       if !lowering {
         return Some(Planned { volume: base, kind: Kind::End });
       }
-      let target = base * factor;
-      return (moved || step_due(written, target)).then_some(Planned { volume: target, kind: Kind::Lower });
+      return write.then_some(Planned { volume: target, kind: Kind::Lower });
     }
     if !lowering || self.failed.contains(id) {
       return None;
@@ -214,7 +226,7 @@ impl GameDuck {
     if let Some(file) = self.file.as_mut() {
       file.add(path, base);
     }
-    self.lowered.insert(id.to_string(), Lowered { path: path.to_string(), base, written: volume });
+    self.lowered.insert(id.to_string(), Lowered { path: path.to_string(), base, written: volume, written_at: now });
     Some(Planned { volume: base * factor, kind: Kind::Lower })
   }
 

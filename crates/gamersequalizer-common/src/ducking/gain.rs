@@ -3,7 +3,8 @@
 //!
 //! Two levels only: nobody talks, nothing is lowered; someone talks, the game is lowered by the
 //! lowering level. That level starts at 0 with every run and is learned from the fights the talk
-//! has to get through: a talk spurt the game masks raises it to what that spurt needs, never more,
+//! has to get through: a talk spurt the game masks raises it to what that spurt needs, never more
+//! (once learned, only when that is `RAISE_HYSTERESIS_DB` more),
 //! and it comes down only by `LEVEL_DECAY_DB_PER_S`, too slowly to hear. It starts over at 0 after
 //! a long silence of the game (a lobby, a menu), a stream gap, the feature turned off, any volume
 //! change and a new strength.
@@ -31,6 +32,10 @@ pub(super) const SILENT_RESET_S: f32 = 60.0;
 /// good without anyone hearing it move. A fight that needs more raises it again by that little.
 /// shortcut: fixed, a tunable if a game's fights are much further apart than 10 minutes.
 const LEVEL_DECAY_DB_PER_S: f32 = 1.0 / 600.0;
+/// A learned level is raised only when a spurt needs this much more (then to all it needs): a game
+/// growing louder bit by bit gets one deeper ramp, not a ramp and a session volume write per
+/// hundredth of a dB (the user, 2026-12-17).
+pub(super) const RAISE_HYSTERESIS_DB: f32 = 1.0;
 
 // ---------------------------------------------------------------------------------------
 // Types
@@ -134,7 +139,13 @@ impl DuckGain {
     // Raised only by a spurt that is decided (`spurt_min_s`, so a soft onset cannot) and talking
     // now, to what it needs: the game is lowered as far as the loudest fight so far needed.
     let wanted = self.need_db.filter(|need| talking && self.talk_s >= t.spurt_min_s && *need > t.on_threshold_db);
-    let raised = wanted.map(|need| need.min(t.max_depth_db)).filter(|need| *need > self.level_db);
+    // The first raise of a run is `on_threshold_db`'s; the hysteresis compares the need before the
+    // bound, so a need far past it still takes the level up to it.
+    let hysteresis = if self.level_db > 0.0 { RAISE_HYSTERESIS_DB } else { 0.0 };
+    let raised = wanted
+      .filter(|need| *need > self.level_db + hysteresis)
+      .map(|need| need.min(t.max_depth_db))
+      .filter(|need| *need > self.level_db);
     if let Some(level) = raised {
       self.raises += u32::from(!self.spurt_raised);
       (self.level_db, self.spurt_raised) = (level, true);
