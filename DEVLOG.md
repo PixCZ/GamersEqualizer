@@ -4740,3 +4740,67 @@ Live call, Path of Exile 2 (no Atmos of its own) with Dolby Atmos for Headphones
 - Tried and dropped: lowering only the speech band at the stream (the cut of Milestone 65, never
   heard until now). At the 18 dB bound the friend still could not be understood over the game.
 
+
+## Milestone 80: Session volume writes exhausted kernel memory in a long call (2026-12-17)
+
+A two-hour Signal call over Path of Exile 2, spatial sound on (Automatic ChatMix in mix mode). At
+18:26 the PC ran out of commit: 88 GB paged pool (`EtwD`) and 14 GB nonpaged (`Etwr`). audiodg,
+Audiosrv, dwm and our service went down. The pool was freed once the writes stopped. The same flood
+was reproduced with a Brave Talk call.
+
+**What a session volume write costs.** `ISimpleAudioVolume::SetMasterVolume` on another app's
+session makes the audio service send one "volume changed" notification to every listener of that
+session. Each one is a kernel pool block until the listener collects it, and collecting runs at about
+5,000 blocks/s. Pool tag trace (`xperf -on PROC_THREAD+LOADER+POOL -stackwalk PoolAlloc -PoolTag
+EtwD+Etwr`), every allocation on one path:
+
+```
+audiosrv  AudioSessionSetVolume -> CAudioSession::SetVolume -> RecalculateSessionVolume
+          -> CAudioSessionVolumeChanged::Invoke (ForEachEntry over the session's listeners)
+MMDevAPI  CMediaNotifications::GenerateMediaEvent
+ntdll     EtwSendNotification -> kernel EtwpQueueNotification -> EtwpAllocDataBlock (EtwD)
+```
+
+The cost is the listener count, and it grows while the owning app runs:
+
+| Session                           | Blocks per write  |
+| --------------------------------- | ----------------- |
+| PoE2 after hours                  | ~5,400            |
+| Brave after hours                 | ~1,000 to ~2,900  |
+| PoE2 2 minutes after its start    | ~250              |
+| Brave right after a restart       | tens (queue at 1) |
+| A test process's own session      | 0                 |
+
+A write of the same value costs as much as a change. Our service registers no per-session listener,
+and 1,000 passes of listing every session in another process (what the service does) left the cost
+unchanged, so the listeners are inside the owning app or something watching it. Which one: not found;
+the trace shows the sender, not the receiver.
+
+Ruled out on the way: the `WinDiag-Realtime-Session` telemetry session (a file session with its 22
+providers and keywords caught only Win32k composition glitches, ~80/s with or without writes), the
+Radeon overlay (`RSXTraceSession`), `GraphicsPerfMonitorSession`, EarTrumpet. The pool tags can be read
+without admin through `NtQuerySystemInformation(SystemPoolTagInformation)`: allocs - frees is the
+backlog, the cumulative allocs the inflow.
+
+**Why our writes multiplied it.** The release ramp wrote the game's session every 50 ms pass in
+0.2 dB steps (about 80 writes from 15.7 dB), and PoE2 had two sessions (HDMI and Realtek), so each
+pass wrote twice. Holding a flat depth writes nothing. At about 13 writes/s and ~5,400 blocks each,
+the inflow was 5,000-8,000 blocks/s against ~5,000 drained, for two hours.
+
+**Kept:**
+
+- A lowered session's ramp is written at most every 100 ms, in both directions (`WRITE_EVERY`,
+  `a421938`). Steps stay 0.4 dB on the release and 4 dB on the 40 dB/s onset; heard as smooth.
+- The learned lowering level is raised only when a spurt needs 1 dB more (`RAISE_HYSTERESIS_DB`), so a
+  game growing louder bit by bit gets one deeper ramp, not many small ones.
+- The hold after the last word adapts (`53e863a`): the second-longest of the last 8 pauses longer than
+  the tuned 3 s, plus 0.5 s, up to 8 s. A pause over 15 s ends the conversation and forgets them.
+  In a call over Anno 117 one lowering held through 30 s of conversation with pauses and came back
+  once.
+
+**Measured after the fix** (same call): Anno 117 at a 9.5 dB level wrote in 12-24 s per minute,
+72,000-106,000 blocks per minute, the queue peaking at 11,700-21,400 and draining to idle between
+spurts. PoE2 at 10.7 dB: 3,000-14,000 blocks per minute, the queue at most 860.
+
+Not done: a guard that watches `EtwD` growth and slows ducking for a session whose writes pile up.
+A game with tens of thousands of listeners could still outrun the drain.
