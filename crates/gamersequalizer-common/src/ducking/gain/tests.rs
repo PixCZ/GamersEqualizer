@@ -91,7 +91,8 @@ fn a_quieter_fight_keeps_the_level() {
   let loud = sentence_at(&mut gain, -22.0, -30.0);
   let quieter = sentence_at(&mut gain, -28.0, -30.0);
   let calm = sentence_at(&mut gain, -45.0, -30.0);
-  let near = |a: f32| (a - loud).abs() < 0.1;
+  // Within the decay over the test's minute (1 dB in 10 minutes).
+  let near = |a: f32| (a - loud).abs() < 0.15;
   assert!(loud > 10.0 && near(quieter) && near(calm), "{loud} {quieter} {calm}");
   // A talker louder than the game is lowered to the level too: two levels only.
   assert!(near(sentence_at(&mut gain, -45.0, -12.0)));
@@ -203,6 +204,47 @@ fn the_same_scenario_at_10_and_50_ms_steps_ends_at_the_same_depth() {
   assert!(fine > 5.0 && (fine - coarse).abs() < 0.5, "{fine} vs {coarse}");
 }
 
+// --- The hold: pauses in a lively conversation stay lowered ---
+
+#[test]
+fn pauses_that_keep_coming_back_lengthen_the_hold_up_to_8_s() {
+  let mut gain = DuckGain::default();
+  drive(&mut gain, 5.0, -22.0, |_| false);
+  let first = talk_then_pause(&mut gain, 5.0);
+  assert!(gain.level_db > 5.0 && fell_by(&first, 4.5) > 1.0, "the tuned hold: released before the answer");
+  talk_then_pause(&mut gain, 5.0);
+  // Two 5 s pauses: the hold covers 5.5 s.
+  let third = talk_then_pause(&mut gain, 6.0);
+  assert!(fell_by(&third, 5.4) < 0.1 && fell_by(&third, 5.9) > 0.5, "held through the 5 s pause");
+  // Long pauses: the hold stops at the bound.
+  for _ in 0..2 {
+    talk_then_pause(&mut gain, 12.0);
+  }
+  let capped = talk_then_pause(&mut gain, 12.0);
+  assert!(fell_by(&capped, HOLD_MAX_S - 0.1) < 0.1 && fell_by(&capped, HOLD_MAX_S + 0.5) > 1.0);
+}
+
+#[test]
+fn one_ended_conversation_brings_the_hold_back_to_the_tuned_one() {
+  let mut gain = DuckGain::default();
+  drive(&mut gain, 5.0, -22.0, |_| false);
+  for _ in 0..PAUSES {
+    talk_then_pause(&mut gain, 6.0);
+  }
+  talk_then_pause(&mut gain, PAUSE_END_S + 1.0);
+  let calm = talk_then_pause(&mut gain, 6.0);
+  assert!(fell_by(&calm, T.hold_s + 0.5) > 1.0, "the tuned hold again");
+}
+
+#[test]
+fn a_single_long_pause_does_not_lengthen_the_hold() {
+  let mut gain = DuckGain::default();
+  drive(&mut gain, 5.0, -22.0, |_| false);
+  talk_then_pause(&mut gain, 7.0);
+  let next = talk_then_pause(&mut gain, 6.0);
+  assert!(fell_by(&next, T.hold_s + 0.5) > 1.0);
+}
+
 // --- Starting over ---
 
 #[test]
@@ -294,8 +336,20 @@ fn drive_levels_at(
 fn sentence_at(gain: &mut DuckGain, game_db: f32, voice_db: f32) -> f32 {
   drive(gain, 5.0, game_db, |_| false);
   let depth = peak(&drive_voice(gain, 3.0, game_db, voice_db, |i| i % 70 < 50));
-  drive(gain, T.hold_s + T.max_depth_db / T.release_db_per_s + 0.5, game_db, |_| false);
+  // Past the longest hold and the pause that ends a talk, so the sentences teach no longer hold.
+  drive(gain, HOLD_MAX_S + T.max_depth_db / T.release_db_per_s + 0.5, game_db, |_| false);
   depth
+}
+
+/// Two seconds of talk over a fight, then `pause_s` of quiet: the depth during the pause.
+fn talk_then_pause(gain: &mut DuckGain, pause_s: f32) -> Vec<f32> {
+  drive(gain, 2.0, -22.0, |_| true);
+  drive(gain, pause_s, -22.0, |_| false)
+}
+
+/// How far the depth fell `at_s` into a pause: 0 = still held.
+fn fell_by(depths: &[f32], at_s: f32) -> f32 {
+  depths[0] - depths[(at_s * 100.0) as usize]
 }
 
 fn peak(depths: &[f32]) -> f32 {
