@@ -64,11 +64,8 @@ pub(super) fn project_gru_seqs(model: &mut TypedModel) -> TractResult<()> {
     let taps = patch.taps(model, &node.inputs)?;
     let (Some(&x_tap), Some(&w_tap)) = (taps.first(), taps.get(1)) else { continue };
     let name = &node.name;
-    let xw_outs = patch.wire_node(
-      format!("{name}.xw"),
-      EinSum { axes: "btk,gk->btg".parse()?, operating_dt: f32::datum_type(), q_params: None },
-      &[x_tap, w_tap],
-    )?;
+    let xw_outs =
+      patch.wire_node(format!("{name}.xw"), EinSum::new("btk,gk->btg".parse()?, f32::datum_type()), &[x_tap, w_tap])?;
     let Some(&mut_xw) = xw_outs.first() else { continue };
     let mut xw = mut_xw;
     if gru.has_bias

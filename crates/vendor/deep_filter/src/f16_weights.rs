@@ -50,8 +50,9 @@ fn convert_with_min_rows(model: &mut TypedModel, min_rows: usize) -> TractResult
         let only_matmuls = !succ.is_empty()
             && succ.iter().all(|s| {
                 model.node(s.node).op_as::<EinSum>().is_some_and(|e| {
-                    e.operating_dt == f32::datum_type()
-                        && e.q_params.is_none()
+                    // 0.23.12: a non-quantized einsum computes in its output type.
+                    e.out_dt == f32::datum_type()
+                        && !e.quantized
                         && columns(model, s.node, e, s.slot) == Some(1)
                         && (min_rows <= 1 || rows(model, s.node, e, s.slot).is_some_and(|m| m >= min_rows))
                 })

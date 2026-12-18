@@ -4804,3 +4804,31 @@ spurts. PoE2 at 10.7 dB: 3,000-14,000 blocks per minute, the queue at most 860.
 
 Not done: a guard that watches `EtwD` growth and slows ducking for a session whose writes pile up.
 A game with tens of thousands of listeners could still outrun the drain.
+
+## Milestone 81: tract 0.23.12, same speed, not released (2026-12-18)
+
+tract 0.23.12 came out the same day. Its changelog is mostly LLM and GPU work; what touches us: security
+fixes for out-of-bounds reads (matmul operands that do not fit, scan outputs, LSTM / GRU type checks),
+a host buffer cache within a run (`TRACT_BUFFER_CACHE_MAX_BLOCK`, 32 KiB), the ONNX LSTM as one op, and a
+new CNN layout planner. The pins moved to `=0.23.12` (mic chain, `deep_filter` fork, both lockfiles).
+`EinSum` renamed its fields (`operating_dt` -> `compute_dt` / `out_dt`, `q_params` -> `quantized`), so
+`f16_weights.rs` and `dpdfnet/gru_kernel.rs` changed; the gate passes.
+
+**Measured** with `cpu_breakdown_report` (CPU with AVX-512, f16 weights): two builds, 8 rounds of
+0.23.11 / 0.23.12 / 0.23.12 with `TRACT_BUFFER_CACHE_MAX_BLOCK=0`, run back to back in a rotating order,
+medians in % of a core:
+
+| Stage                              | 0.23.11 | 0.23.12 | 0.23.12, cache off |
+| ---------------------------------- | ------: | ------: | -----------------: |
+| DeepFilterNet 3 alone              |    1.51 |    1.51 |               1.53 |
+| DPDFNet alone                      |    6.78 |    6.65 |               6.75 |
+| Whole denoiser, DeepFilterNet      |    2.73 |    2.76 |               2.79 |
+| Whole denoiser, DPDFNet            |    7.65 |    7.65 |               7.51 |
+
+No difference beyond the spread within one variant. Three runs of each build one after the other had
+shown 4-8 % more for 0.23.12; that was the machine's clock drifting between the series, so compare
+builds only in an interleaved run. The buffer cache setting changes nothing, so it stays at its default.
+
+**Kept:** the update, for the security fixes only. Not released on its own; it goes out with the next
+release. The comments in `gru_kernel.rs` and `f16_weights.rs` still describe 0.23.11's behaviour; whether
+those workarounds are still needed in 0.23.12 was not checked.

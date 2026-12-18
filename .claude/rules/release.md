@@ -26,7 +26,7 @@ commands through the `cmd-runner` agent.
   workflow runs it weekly and on every lockfile change, also over the vendor lockfiles). Report what
   would change, which major bumps need code changes, and any advisories. After applying, build, test and
   clippy (`dev-rebuild` agent).
-- **tract version** (pinned exactly, `=0.23.11`, in `crates/gamersequalizer-mic-chain/Cargo.toml` and
+- **tract version** (pinned exactly, `=0.23.12`, in `crates/gamersequalizer-mic-chain/Cargo.toml` and
   `crates/vendor/deep_filter/Cargo.toml`): look up the newest (`cargo search tract-linalg --limit 1`)
   and report it beside the pinned one. A bump moves every tract crate in both manifests at once, with
   the workspace lockfile and `crates/vendor/deep_filter/Cargo.lock`. Since 0.23.11 tract carries the
