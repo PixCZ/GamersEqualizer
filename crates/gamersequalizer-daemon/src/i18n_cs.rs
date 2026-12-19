@@ -972,6 +972,15 @@ pub static CS: &[(&str, &str)] = &[
   ("Route: {}", "Cesta: {}"),
   ("In: {}", "Vstup: {}"),
   ("Automatic ChatMix", "Automatický ChatMix"),
+  ("Quiet non-speech", "Ztišit mimo řeč"),
+  (
+    "Turns the chat down while nobody is talking, so a fan or keyboard on the other end is not heard between sentences. Delays the chat by 0.15 s; whispering may be turned down too.",
+    "Zeslabí chat, když nikdo nemluví, takže ventilátor nebo klávesnici na druhém konci mezi větami neslyšíte. Chat zpozdí o 0,15 s; šeptání se může zeslabit také.",
+  ),
+  (
+    "For calls where the other person's microphone picks up noise and they cannot fix it on their side. The noise is still there while someone speaks. The app needs the 0.15 s delay to open before the first word, so the chat comes slightly later than the game. Very quiet speech, such as whispering, is not recognized as speech and may be turned down too. Needs the audio effects installed on this output (banner at the top).",
+    "Pro hovory, kde mikrofon druhé strany zachytává šum a druhá strana to u sebe nedokáže opravit. Šum zůstává, dokud někdo mluví. Zpoždění 0,15 s aplikace potřebuje, aby se otevřela před prvním slovem, takže chat přichází o chvíli později než hra. Velmi tichá řeč, třeba šeptání, se nepozná jako řeč a může být také zeslabena. Vyžaduje nainstalované zvukové efekty na tomto výstupu (banner nahoře).",
+  ),
   (
     "Smoothly lowers the game whenever someone speaks in chat and the game is drowning them out, then brings the game back up once they stop talking.",
     "Plynule zeslabí hru, když někdo v chatu mluví a hra ho přehlušuje, a jakmile domluví, vrátí hlasitost zpět.",

@@ -348,6 +348,7 @@ mod tests {
       tuning: "defaults".into(),
       speech_prob_permille: 500,
       talk_threshold_db_x10: -500,
+      quiet_pauses_db: 0.0,
     }
   }
 

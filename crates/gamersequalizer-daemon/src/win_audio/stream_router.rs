@@ -21,6 +21,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use gamersequalizer_common::ducking::DuckTuning;
 use gamersequalizer_common::shm::APO_SHM_NAME;
 use gamersequalizer_common::streams::{
   ENVELOPE_BLOCK_HNS, ENVELOPE_LEN, HOLD_PAD_AFTER, HOLD_PAD_BEFORE, SILENCE, StreamBus, hold_match, pick_session,
@@ -206,16 +207,18 @@ impl Router {
     // the 200 Hz metering. Known limit: after one is turned on, new pairings need ~1.5 s of fresh
     // meter history.
     let header = &apo.layout().header;
-    let eq_active = header.stream_eq_active();
+    // Quiet pauses is found like a stream EQ's streams: every playing session is paired, with no
+    // game needed.
+    let eq_active = header.stream_eq_active() || DuckTuning::gate_db_in(header) > 0.0;
     let active = eq_active || header.duck_enabled.load(Ordering::Relaxed);
     if active != self.routing {
       self.routing = active;
       info!(
         "[StreamRouter] {}",
         if active {
-          "chat/media EQ or Automatic ChatMix on: routing streams"
+          "chat/media EQ, quiet pauses or Automatic ChatMix on: routing streams"
         } else {
-          "no chat/media EQ, Automatic ChatMix off: idle"
+          "no chat/media EQ, quiet pauses off, Automatic ChatMix off: idle"
         }
       );
     }

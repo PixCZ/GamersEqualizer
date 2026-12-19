@@ -3,7 +3,7 @@
 //! last through all tuning, so every tunable lives here, not in a `const`.
 
 use crate::shm::{DUCK_TUNE_SLOTS, ShmHeader};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 // ---------------------------------------------------------------------------------------
 // Types
@@ -116,6 +116,27 @@ duck_tuning! {
   mix_game_fall_s = 6.0 in 0.1..=60.0,
   /// Mix mode's own release rate until both modes shared one decision; now `release_db_per_s`.
   retired_mix_release_db_per_s = 4.0 in 4.0..=4.0,
+  /// Quiet pauses (`voice_gate.rs`): how far a chat stream is lowered while its voice detector
+  /// hears no speech, in dB; 0 = off. The window's switch owns this value (`gate_db_in` /
+  /// `set_gate_db_in`), the service keeps it when it publishes the file's tuning.
+  voice_gate_db = 0.0 in 0.0..=40.0,
+  /// The gate stays open this long after the last speech chunk, over the pauses inside a sentence.
+  /// A fixed hold, not the ducker's learned one: the gate closes this long after every sentence.
+  voice_gate_hold_s = 1.0 in 0.05..=3.0,
+  /// Time constants of opening and closing. Opening is fast because the detector only decides at the
+  /// end of a 32 ms chunk; closing is slow so a trailing word is not clipped.
+  voice_gate_attack_s = 0.01 in 0.001..=0.5,
+  voice_gate_release_s = 0.15 in 0.01..=2.0,
+  /// How long the gate delays the chat to decide on audio that has not played yet, so it is open
+  /// before the first syllable comes out (the detector decides at the end of a 32 ms chunk, later for
+  /// a soft onset). Up to `voice_gate::MAX_LOOKAHEAD_S`.
+  /// Measured with `gate_sim` on a call with a keyboard: the detector said speech 130 ms after a soft
+  /// onset, so 64 ms left that word 8.5 dB quieter and 150 ms left it untouched.
+  voice_gate_lookahead_s = 0.15 in 0.0..=0.15,
+  /// The voice detector's probability from which the gate counts speech: lower than `speech_prob`,
+  /// because an open gate on a noise costs little and a closed one on a soft onset cuts a word. At
+  /// 0.1 the same call's keyboard still did not open it (pauses 29.7 dB quieter of 30).
+  voice_gate_prob = 0.1 in 0.05..=0.95,
 }
 
 const _: () = assert!(PARAMS.len() <= DUCK_TUNE_SLOTS, "more tunables than shared-memory slots");
@@ -161,6 +182,22 @@ impl DuckTuning {
     }
   }
 
+  /// The voice gate's depth as published in `h` (0 = off; a bad value reads as off).
+  pub fn gate_db_in(h: &ShmHeader) -> f32 {
+    gate_slot(h)
+      .map(|(slot, param)| (f32::from_bits(slot.load(Ordering::Relaxed)), param))
+      .filter(|(value, param)| in_range(param, *value))
+      .map_or(0.0, |(value, _)| value)
+  }
+
+  /// The window's switch: stores the depth in its slot. The service mirrors it into the APOs, which
+  /// see it as a changed tuning.
+  pub fn set_gate_db_in(h: &ShmHeader, db: f32) {
+    if let Some((slot, _)) = gate_slot(h).filter(|(_, param)| in_range(param, db)) {
+      slot.store(db.to_bits(), Ordering::Relaxed);
+    }
+  }
+
   /// What is published, never trusting the other process: a value that is not finite or out of
   /// its range reads as its default.
   pub fn read_from(h: &ShmHeader) -> Self {
@@ -178,6 +215,15 @@ impl DuckTuning {
 // ---------------------------------------------------------------------------------------
 // Private helpers
 // ---------------------------------------------------------------------------------------
+
+/// One row of `PARAMS`: (name, default, min, max).
+type Param = (&'static str, f32, f32, f32);
+
+/// The gate switch's slot and its table row; None only if the name left the table.
+fn gate_slot(h: &ShmHeader) -> Option<(&AtomicU32, Param)> {
+  let index = PARAMS.iter().position(|p| p.0 == "voice_gate_db")?;
+  Some((h.duck_tune.get(index)?, *PARAMS.get(index)?))
+}
 
 fn in_range(&(_, _, min, max): &(&str, f32, f32, f32), value: f32) -> bool {
   value.is_finite() && (min..=max).contains(&value)
@@ -273,7 +319,25 @@ mod tests {
       "mix_chat_sound_db",
       "mix_game_fall_s",
       "retired_mix_release_db_per_s",
+      "voice_gate_db",
+      "voice_gate_hold_s",
+      "voice_gate_attack_s",
+      "voice_gate_release_s",
+      "voice_gate_lookahead_s",
+      "voice_gate_prob",
     ];
     assert_eq!(names, pinned);
+  }
+
+  #[test]
+  fn the_gate_switch_lives_in_its_slot_and_survives_the_mirror() {
+    let (window, apo) = (ShmHeader::default(), ShmHeader::default());
+    assert_eq!(DuckTuning::gate_db_in(&window), 0.0);
+    DuckTuning::set_gate_db_in(&window, 15.0);
+    DuckTuning::set_gate_db_in(&window, f32::NAN);
+    DuckTuning::set_gate_db_in(&window, 99.0);
+    assert_eq!(DuckTuning::gate_db_in(&window), 15.0, "a bad value changes nothing");
+    apo.copy_controls_from(&window, &mut CopiedEqVersions::default());
+    assert_eq!(DuckTuning::read_from(&apo).voice_gate_db, 15.0);
   }
 }

@@ -2,7 +2,7 @@
 //! pairing, runs its channel's EQ and Automatic ChatMix (`gamersequalizer_common::ducking`).
 
 use super::*;
-use gamersequalizer_common::ducking::{DuckRole, DuckSettings, GAP_HNS, StreamDucker, dbg, game_playing};
+use gamersequalizer_common::ducking::{DuckRole, DuckSettings, GAP_HNS, StreamDucker, VoiceGate, dbg, game_playing};
 use silero_vad::Vad48k;
 
 /// Records the level envelope into its stream-table slot, runs its channel's EQ once the daemon
@@ -19,6 +19,8 @@ pub(super) struct StreamProcessor {
   /// No live owner (see `OwnerWatch`): treated like the master switch, the EQ fades out.
   owner: OwnerWatch,
   ducker: StreamDucker,
+  /// Quiet pauses: lowers a chat stream between speech (off unless the window's switch is on).
+  gate: VoiceGate,
   /// Tells the ducking speech from coughs and noise while this stream is on the chat channel
   /// (the daemon pairs it seconds after it starts, so every 48 kHz stream gets one). About 13 KB
   /// per stream: the 1.2 MB of weights are shared per process. None = not 48 kHz, or the weights
@@ -61,6 +63,7 @@ impl StreamProcessor {
         built: None,
         owner: OwnerWatch::default(),
         ducker: StreamDucker::new(sample_rate),
+        gate: VoiceGate::new(sample_rate, channels as usize),
         mono: Vec::with_capacity(if vad.is_some() { 4096 } else { 0 }),
         vad,
         vad_prob: 0.0,
@@ -147,10 +150,20 @@ impl StreamProcessor {
     let mut settings = DuckSettings::read(h);
     settings.enabled &= active;
     let role = DuckRole::from_bus(bus);
-    let listening = role == DuckRole::Voice && settings.enabled;
-    let game_plays = listening && game_playing(&self.shm.layout().streams, now);
+    // Quiet pauses needs the detector whether or not a game plays, and without Automatic ChatMix.
+    let gate_on = role == DuckRole::Voice && active && self.ducker.tuning().voice_gate_db > 0.0;
+    let listening = role == DuckRole::Voice && (settings.enabled || gate_on);
+    let game_plays = gate_on || (listening && game_playing(&self.shm.layout().streams, now));
     let is_speech = listening && self.detect_speech(buf, channels, index, now, game_plays);
     self.ducker.process(buf, channels, role, is_speech, &self.shm.layout().streams, index, now, &settings);
+    if role == DuckRole::Voice {
+      // After the ducker, which measured the stream as it came. Off, the gate opens and rests.
+      let mut tuning = *self.ducker.tuning();
+      tuning.voice_gate_db = if gate_on { tuning.voice_gate_db } else { 0.0 };
+      // The gate opens on a lower probability than the ducker: a soft onset must not be cut.
+      let gate_speech = is_speech || (gate_on && self.vad_hns == Some(now) && self.vad_prob >= tuning.voice_gate_prob);
+      self.gate.process(buf, channels, gate_speech, &tuning);
+    }
   }
 
   /// A chat block through the voice detector: the decision of its last completed chunk at the

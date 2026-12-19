@@ -1,6 +1,7 @@
 //! Game tab (game profile with auto-detection, on top of the headphone correction) and the
 //! Chat / Media tabs.
 
+use super::audio_settings::QUIET_PAUSES_DB;
 use super::eq_editor::{band_editor, curves_plot, profile_picker};
 use super::state::{ActiveTab, AppState, OutputLayer};
 use super::theme::{self, Severity, icons};
@@ -10,6 +11,7 @@ use crate::output_eq::game_match::{BOUND_NO_PROFILE, MatchMethod};
 use crate::sonar_importer::{DEFAULT_SONAR_DB_PATH, import_sonar, read_sonar_sources};
 use egui::{Color32, RichText, Ui};
 use gamersequalizer_common::biquad::MAX_LAYER_EQ_BANDS;
+use gamersequalizer_common::ducking::DuckTuning;
 use gamersequalizer_common::streams::StreamBus;
 
 const GAME_COLOR: Color32 = Color32::from_rgb(82, 183, 136);
@@ -397,6 +399,44 @@ pub(super) fn reimport_sonar(state: &mut AppState) {
   }
 }
 
+/// The optional quiet-pauses switch on the Chat page: off by default, for chats whose other side
+/// cannot clean up their own microphone. Saved with the other audio settings (`save_pending`).
+fn quiet_pauses_card(ui: &mut Ui, state: &mut AppState) {
+  let Some(on) = state.shm_header().map(|h| DuckTuning::gate_db_in(h) > 0.0) else { return };
+  let streams = state.streams_on_bus(StreamBus::Chat);
+  theme::card(ui, |ui| {
+    ui.horizontal_wrapped(|ui| {
+      if theme::toggle_labeled(ui, on, tr("Quiet non-speech"))
+        && let Some(h) = state.shm_header()
+      {
+        DuckTuning::set_gate_db_in(h, if on { 0.0 } else { QUIET_PAUSES_DB });
+      }
+      if on {
+        ui.add_space(16.0);
+        stream_status(ui, streams);
+      }
+    });
+    ui.label(theme::caption(tr(
+      "Turns the chat down while nobody is talking, so a fan or keyboard on the other end is not heard between sentences. Delays the chat by 0.15 s; whispering may be turned down too.",
+    )))
+    .on_hover_text(tr(
+      "For calls where the other person's microphone picks up noise and they cannot fix it on their side. The noise is still there while someone speaks. The app needs the 0.15 s delay to open before the first word, so the chat comes slightly later than the game. Very quiet speech, such as whispering, is not recognized as speech and may be turned down too. Needs the audio effects installed on this output (banner at the top).",
+    ));
+  });
+}
+
+/// How many app streams of a channel the stream effects found (None: they are not running).
+fn stream_status(ui: &mut Ui, streams: Option<usize>) {
+  let (severity, status) = match streams {
+    None => (Severity::Warning, tr("Stream EQ not running").to_string()),
+    Some(0) => (Severity::Info, tr("No app stream of this channel recognized right now").to_string()),
+    Some(n) => (Severity::Success, trf("Active on {} app stream(s)", &[&n])),
+  };
+  theme::status_line(ui, severity, &status).on_hover_text(tr(
+    "Number of active audio streams matched to apps on this channel. Streams are detected within about a second once audio starts playing; silent streams are ignored.",
+  ));
+}
+
 /// Chat / Media: the channel profile the stream EQ runs on those apps instead of the game
 /// profile (headphone correction stays).
 fn render_bus_tab(ui: &mut Ui, state: &mut AppState, tab: ActiveTab) {
@@ -421,6 +461,10 @@ fn render_bus_tab(ui: &mut Ui, state: &mut AppState, tab: ActiveTab) {
     Some(&trf("For {}: headphone correction + this profile, instead of the game profile.", &[&apps])),
   );
 
+  if bus == StreamBus::Chat {
+    quiet_pauses_card(ui, state);
+  }
+
   theme::card(ui, |ui| {
     ui.horizontal_wrapped(|ui| {
       let on = state.output_eq.bus_enabled(bus);
@@ -432,14 +476,7 @@ fn render_bus_tab(ui: &mut Ui, state: &mut AppState, tab: ActiveTab) {
         state.output_eq_do(|eq, shm| eq.save_settings(shm));
       }
       ui.add_space(16.0);
-      let (severity, status) = match state.streams_on_bus(bus) {
-        None => (Severity::Warning, tr("Stream EQ not running").to_string()),
-        Some(0) => (Severity::Info, tr("No app stream of this channel recognized right now").to_string()),
-        Some(n) => (Severity::Success, trf("Active on {} app stream(s)", &[&n])),
-      };
-      theme::status_line(ui, severity, &status).on_hover_text(tr(
-        "Number of active audio streams matched to apps on this channel. Streams are detected within about a second once audio starts playing; silent streams are ignored.",
-      ));
+      stream_status(ui, state.streams_on_bus(bus));
     });
     ui.label(theme::caption(tr(
       "Applied per app before Windows mixes audio together — no virtual sound card and no extra latency. Install the audio effects on this output using the banner at the top. Unmatched apps keep headphone + game EQ.",

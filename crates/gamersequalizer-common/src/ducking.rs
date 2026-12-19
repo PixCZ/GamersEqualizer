@@ -35,14 +35,17 @@ use std::sync::atomic::{AtomicU32, Ordering};
 mod band;
 pub mod dbg;
 mod gain;
+mod hold;
 mod mix;
 mod stream;
 mod tuning;
+mod voice_gate;
 
 pub use gain::DuckStatus;
 pub use mix::{MixDucker, chat_levels, chat_sounding};
 pub use stream::{StreamDucker, game_playing};
 pub use tuning::DuckTuning;
+pub use voice_gate::VoiceGate;
 
 // ---------------------------------------------------------------------------------------
 // Constants

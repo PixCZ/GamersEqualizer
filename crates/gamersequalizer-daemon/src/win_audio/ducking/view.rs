@@ -54,6 +54,8 @@ pub struct Settings {
   /// and as sound from this band level (dB x 10, tuning `talk_threshold_db`).
   pub speech_prob_permille: i32,
   pub talk_threshold_db_x10: i32,
+  /// Quiet pauses (the chat gate): how far the chat is lowered between sentences, dB; 0 = off.
+  pub quiet_pauses_db: f32,
 }
 
 /// The paired streams as the table holds them now, chat streams first, each kind by owner.
@@ -94,6 +96,7 @@ impl Settings {
       tuning: tuning_text(tuning),
       speech_prob_permille: (tuning.speech_prob * 1000.0).round() as i32,
       talk_threshold_db_x10: (tuning.talk_threshold_db * 10.0).round() as i32,
+      quiet_pauses_db: DuckTuning::gate_db_in(h),
     }
   }
 }

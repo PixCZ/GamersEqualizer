@@ -5,6 +5,7 @@
 
 use crate::storage::{keep_corrupt, load_json, save_json, write_atomic};
 use crate::win_audio::ChatMixController;
+use gamersequalizer_common::ducking::DuckTuning;
 use gamersequalizer_common::shm::ShmHeader;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -17,6 +18,8 @@ const MIC_FULL: f32 = 0.995;
 /// struct is rebuilt from shared memory, which does not hold them, and a save keeps keys it lacks.
 const VOLUME_APPS_KEY: &str = "mic_volume_apps";
 const SENSITIVITY_KEY: &str = "mic_sensitivity_permille";
+/// How far quiet pauses lowers the chat between speech, when the switch is on.
+pub const QUIET_PAUSES_DB: f32 = 40.0;
 /// Recordings in which an app moved the mic volume back and forth before it is on the list.
 pub const VOLUME_APP_LISTED: u32 = 2;
 
@@ -47,6 +50,8 @@ pub struct AudioSettings {
   /// Automatic ChatMix, and how far the voice should stand out from the game (1000 = about 4x).
   pub duck_enabled: bool,
   pub duck_strength_permille: u32,
+  /// Quiet pauses: the chat is lowered between speech (`DuckTuning::voice_gate_db`).
+  pub chat_quiet_pauses: bool,
 }
 
 impl Default for AudioSettings {
@@ -113,6 +118,7 @@ impl AudioSettings {
       sidetone_low_latency: h.sidetone_low_latency.load(r),
       duck_enabled: h.duck_enabled.load(r),
       duck_strength_permille: h.duck_strength_permille.load(r),
+      chat_quiet_pauses: DuckTuning::gate_db_in(h) > 0.0,
     }
   }
 
@@ -134,6 +140,7 @@ impl AudioSettings {
     h.mic_leveler_enabled.store(self.mic_leveler_enabled, r);
     h.duck_enabled.store(self.duck_enabled, r);
     h.duck_strength_permille.store(self.duck_strength_permille.min(1000), r);
+    DuckTuning::set_gate_db_in(h, if self.chat_quiet_pauses { QUIET_PAUSES_DB } else { 0.0 });
     h.mic_leveler_target_db_x10.store(self.mic_leveler_target_db_x10.clamp(-360, -120), r);
     // The boost only makes sense while Windows is still at 100 % (someone may have lowered it).
     if self.mic_boost_permille > 1000 && h.mic_volume_permille.load(r) as f32 / 1000.0 >= MIC_FULL {

@@ -24,8 +24,8 @@ mod view;
 pub use from_mix::lowers_from_mix;
 pub use mix::{Mode, REFERENCE_MISSING, game_duck_factor, mix_fast, mix_subject, mode, set_session_mode};
 
-use gamersequalizer_common::ducking::DuckSettings;
 use gamersequalizer_common::ducking::dbg::FLAG_FAILED;
+use gamersequalizer_common::ducking::{DuckSettings, DuckTuning};
 use gamersequalizer_common::shm::{ShmHeader, ShmLayout};
 use gamersequalizer_common::streams::StreamTable;
 use log::{debug, info};
@@ -72,6 +72,8 @@ struct Status {
   game: Option<String>,
   master_on: bool,
   debug_lines: bool,
+  /// Quiet pauses on (whole dB lowered), also while Automatic ChatMix is off.
+  quiet_pauses_db: u32,
 }
 
 impl Ducking {
@@ -97,7 +99,9 @@ impl Ducking {
     // Off, and an earlier tick has said so, cleared everything below and seen mix mode's last
     // reduction released: nothing left to read, format or log.
     let off_logged = self.status.as_ref().is_some_and(|s| !s.enabled);
-    if !enabled && off_logged && h.duck_reduction_permille.load(Ordering::Relaxed) == 0 {
+    // Quiet pauses still wants the tuning (its timings) published.
+    let gate_on = DuckTuning::gate_db_in(h) > 0.0;
+    if !enabled && !gate_on && off_logged && h.duck_reduction_permille.load(Ordering::Relaxed) == 0 {
       return;
     }
     let streams = match (table.filter(|_| enabled), stream_router::now_hns()) {
@@ -110,6 +114,9 @@ impl Ducking {
     // The one writer of the tuning. While the service lowers the game, the stream effect must not
     // lower it a second time: its depth bound is 0.
     let mut apo_tuning = *self.tuning.tuning();
+    // Quiet pauses is the window's switch, not the file's: keep what the window stored (the early
+    // return above leaves the slot alone, so it works with Automatic ChatMix off).
+    apo_tuning.voice_gate_db = DuckTuning::gate_db_in(h);
     if self.mix.mode() == Mode::Mix {
       apo_tuning.max_depth_db = 0.0;
     }
@@ -206,6 +213,7 @@ impl Ducking {
   }
 
   fn log_status(&mut self, enabled: bool, streams: &[StreamView], settings: &Settings) {
+    let quiet_pauses_db = settings.quiet_pauses_db.round() as u32;
     let status = if enabled {
       Status {
         enabled,
@@ -220,9 +228,10 @@ impl Ducking {
         mode: mode_text(self.mix.mode(), spatial().1.as_deref()),
         master_on: settings.master_on,
         debug_lines: crate::app_log::debug_to_disk(),
+        quiet_pauses_db,
       }
     } else {
-      Status::default()
+      Status { quiet_pauses_db, ..Status::default() }
     };
     if self.status.as_ref() == Some(&status) {
       return;
@@ -241,8 +250,13 @@ impl Default for Ducking {
 impl Status {
   /// The strength is in the line but not in the facts: a slider drag would write a line per tick.
   fn text(&self, strength_permille: u32) -> String {
+    let quiet = if self.quiet_pauses_db > 0 {
+      format!("; quiet pauses on, chat lowered {} dB while nobody talks", self.quiet_pauses_db)
+    } else {
+      String::new()
+    };
     if !self.enabled {
-      return "off".to_string();
+      return format!("off{quiet}");
     }
     let chat = self.chat.as_ref().map_or_else(
       || "not paired (not on the Chat channel, on another output device, silent so far, or no game plays)".to_string(),
@@ -255,7 +269,7 @@ impl Status {
     let master = if self.master_on { "on" } else { "off: nothing is processed" };
     let debug_lines = if self.debug_lines { "" } else { " (debug lines off)" };
     format!(
-      "on, strength {} %; {}; chat {chat}; game {game}; master switch {master}{debug_lines}",
+      "on, strength {} %; {}; chat {chat}; game {game}; master switch {master}{quiet}{debug_lines}",
       strength_permille / 10,
       self.mode
     )
@@ -322,11 +336,13 @@ mod tests {
       game: None,
       master_on: false,
       debug_lines: false,
+      quiet_pauses_db: 30,
     };
     assert_eq!(
       status.text(500),
       "on, strength 50 %; mode stream; chat Discord.exe, detector no (44100 Hz); game not paired (not recognised as a game, or \
-       not playing, or no APO on the output); master switch off: nothing is processed (debug lines off)"
+       not playing, or no APO on the output); master switch off: nothing is processed; quiet pauses on, chat lowered 30 dB \
+       while nobody talks (debug lines off)"
     );
     assert_eq!(Status::default().text(500), "off");
   }
