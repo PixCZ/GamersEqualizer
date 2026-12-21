@@ -418,20 +418,53 @@ a:hover {
   gap: 8px;
 }
 
-@media (min-width: 860px) {
-  /* Float over the dark bottom-right empty area only on the Mixer tab */
-  #shot-mixer:checked ~ .stage .latency-card {
-    position: absolute;
-    right: 26px;
-    bottom: 26px;
-    width: 304px;
-    margin-top: 0;
+@media (min-width: 960px) {
+  .latency-card {
+    margin-top: 18px;
   }
 
-  /* Keep other tabs completely unobstructed */
-  .latency-card {
-    max-width: 440px;
-    margin: 18px auto 0;
+  .latency-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 18px 8px;
+  }
+
+  .latency-sub {
+    margin: 0;
+  }
+
+  .latency-list {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 14px;
+    padding: 4px 18px 14px;
+  }
+
+  .latency-row {
+    grid-template-columns: 1fr auto;
+    grid-template-rows: auto auto;
+    gap: 6px 8px;
+    align-items: baseline;
+  }
+
+  .latency-row dt {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .latency-val {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .bar-track {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+
+  .latency-foot {
+    padding: 8px 18px;
   }
 }
 
