@@ -68,14 +68,13 @@
           "https://gamersequalizer.nemec.space/screenshots/sidetone.png"
         ],
         "featureList": [
-          "Per-app audio mixer with Master, Game, Chat, Media, and Mic channels",
-          "ChatMix and Automatic ChatMix (including Dolby Atmos and spatial sound games)",
-          "Parametric headphone correction EQ stacked with game, chat, and media profiles",
-          "AutoEQ, SquigLink, and SteelSeries Sonar profile import",
-          "Automatic game and genre profile switching",
-          "Low-latency microphone chain with Rust WebRTC AEC3 echo cancellation",
-          "AI noise suppression (RNNoise, DeepFilterNet 3, DPDFNet)",
-          "Independent sidetone with pause noise suppression and EQ",
+          "Per-app audio mixer with Master, Game, Chat, Media, and Mic channels plus Windows tray flyout",
+          "ChatMix and Automatic ChatMix (including Dolby Atmos, DTS, and Windows Sonic spatial sound)",
+          "Optional Chat Quiet pauses to silence noisy teammates between sentences",
+          "AutoEQ and SquigLink headphone correction stacked with SteelSeries Sonar game profiles and per-game strength",
+          "Automatic running-game detection with per-game and genre profile switching",
+          "Low-latency microphone chain with Rust WebRTC AEC3 echo cancellation, AI noise suppression (RNNoise, DeepFilterNet 3, DPDFNet), and learning voice leveler",
+          "Independent sidetone (~20 ms) with pause noise suppression and EQ",
           "Zero network code and anti-cheat-safe native Windows APO architecture"
         ],
         "offers": {
@@ -105,7 +104,7 @@
       <section class="hero">
         <h1>Low-latency audio control for <span class="accent">Windows</span></h1>
         <p class="lead">
-          A per-app mixer with Automatic ChatMix, headphone correction EQ stacked with game profiles, sidetone, and an AI microphone chain &mdash; running directly as native Windows audio effects on your real devices. No virtual sound card, no kernel driver, no network code.
+          Per-app mixer with Automatic ChatMix, AutoEQ stacked with automatic game profiles, sidetone, and an AI microphone chain &mdash; running as native Windows audio effects on your real devices. No virtual sound card, no kernel driver, no network code.
         </p>
         <div class="actions">
           <a class="btn btn-primary" href="https://github.com/PixCZ/GamersEqualizer/releases/latest">Download for Windows (x64)</a>
@@ -197,13 +196,10 @@
 
       <div class="prose">
         <p>
-          <strong>GamersEqualizer runs inside Windows audio itself.</strong> Every EQ filter, limiter, and microphone stage executes as a native Audio Processing Object (APO) directly on your real playback and recording devices &mdash; inside <code>audiodg.exe</code>, with no virtual sound card detour. The UI shows the measured delay of every stage you turn on instead of hiding it behind marketing names.
+          <strong>Native Windows audio effects, zero network code.</strong> Every EQ filter, limiter, and microphone stage runs directly inside <code>audiodg.exe</code> on your real headphones and microphone &mdash; no virtual sound card detour, with measured delay shown live. Built in pure Rust with no accounts, telemetry, or auto-updater, and strictly anti-cheat safe: standard audio DSP only, no game injection or overlays. Works with any headset or mic (keep your maker&rsquo;s app for lights, buttons, or firmware).
         </p>
         <p>
-          It started as a practical alternative for what SteelSeries Sonar left out: <strong>stacking headphone correction EQ on top of game profiles</strong> rather than choosing one or the other. Import measurements from AutoEQ, SquigLink, or an existing SteelSeries Sonar install, and let the background service switch game and genre profiles automatically from local files on your PC.
-        </p>
-        <p>
-          Built in pure Rust with <strong>no network code at all</strong> &mdash; no accounts, no telemetry, no auto-updater &mdash; and designed to be strictly anti-cheat safe: standard audio DSP only, with no game injection, memory reading, or overlays. It works with whatever headphones and microphone you already own (keep your headset maker&rsquo;s software for buttons, lights, or firmware).
+          <strong>Combine AutoEQ headphone correction with SteelSeries Sonar game profiles.</strong> Layer headphone curves from AutoEQ or SquigLink on top of game presets imported from an existing SteelSeries GG / Sonar install &mdash; even if Sonar itself never ran (re-run import after GG updates; your edits are backed up first). Automatic game detection switches profiles or genre presets on its own, and each game keeps its own 0&ndash;150&nbsp;% preset strength.
         </p>
       </div>
 
@@ -211,20 +207,20 @@
         <h2>What&rsquo;s inside</h2>
         <div class="grid">
           <article class="card">
-            <h3>Mixer &amp; Automatic ChatMix</h3>
-            <p>Five channels &mdash; Master, Game, Chat, Media, and Mic &mdash; each with its own volume, mute, EQ profile, and output device. Drag apps between channels, control everything from the tray volume flyout, balance with ChatMix, or enable Automatic ChatMix to lower the game while friends speak (including Dolby Atmos / spatial sound games).</p>
+            <h3>Mixer, Tray Flyout &amp; Automatic ChatMix</h3>
+            <p>Five channels with drag-and-drop routing and a tray panel for per-app sliders, output switching, ChatMix, Game EQ strength, and a live recording-level icon. Automatic ChatMix ducks games while friends speak (including Dolby Atmos, DTS, and Windows Sonic). Optional Chat <strong>Quiet pauses</strong> mutes a noisy teammate between sentences &mdash; far more limited than the AI mic chain (noise during speech passes through, 0.15&nbsp;s chat delay).</p>
           </article>
           <article class="card">
             <h3>Headphone &amp; Game EQ</h3>
-            <p>Draggable parametric EQ on a live frequency-response graph with loudness matching and a peak limiter. Headphone correction stacks cleanly with game, chat, and media profiles. Import from AutoEQ, SquigLink, or SteelSeries Sonar; back up or share selected parts as a compressed <code>.json.gz</code> file.</p>
+            <p>Draggable parametric EQ with loudness matching, peak limiter, and output device lock. Pairs AutoEQ / SquigLink headphone correction with imported SteelSeries Sonar game presets, automatic running-game and genre detection (no launcher required), per-game strength (0&ndash;150&nbsp;%), and selective <code>.json.gz</code> backup.</p>
           </article>
           <article class="card">
             <h3>Low-Latency Microphone Chain</h3>
-            <p>Installed as a Windows mic effect so Discord, Teams, Signal, OBS, and browsers all receive the processed voice. Includes a Rust port of WebRTC AEC3 speaker echo cancellation, three AI noise suppression models (RNNoise, DeepFilterNet 3, DPDFNet), voice EQ, leveler, and boost with a limiter.</p>
+            <p>System-wide Windows mic effect for Discord, Teams, Signal, OBS, and browsers. Rust WebRTC AEC3 echo cancellation, three AI noise models (RNNoise 10&nbsp;ms, DeepFilterNet&nbsp;3 30&nbsp;ms, DPDFNet 50&nbsp;ms), voice EQ, and a learning voice leveler that holds one loudness even when call apps move Windows mic gain.</p>
           </article>
           <article class="card">
-            <h3>Sidetone</h3>
-            <p>Sealed headphones block your own voice. Sidetone plays your microphone back at about 20 ms of delay with its own volume, pause noise suppression, and EQ &mdash; completely independent from what everyone else hears.</p>
+            <h3>Sidetone &amp; Everyday Polish</h3>
+            <p>Hear yourself through sealed headphones at ~20&nbsp;ms delay with independent volume, pause noise suppression, and EQ. The background service keeps running after you close the window, lets laptop dGPUs sleep, and supports English &amp; Czech in light and dark themes.</p>
           </article>
         </div>
       </section>
@@ -233,21 +229,21 @@
         <h2>Install &amp; honest expectations</h2>
         <div class="install-card">
           <ol class="steps">
-            <li>Download the latest ZIP from <a href="https://github.com/PixCZ/GamersEqualizer/releases/latest">GitHub Releases</a> and unpack it into a folder (keep the <code>.exe</code> and <code>.dll</code> together).</li>
-            <li>Run <code>gamersequalizer.exe</code> and click the install bar to copy the app into <code>%ProgramFiles%\GamersEqualizer\</code> and attach its audio effects (requires administrator rights once; Windows audio cuts out for a few seconds).</li>
-            <li>Reopen any app that already had the microphone open. For scripts or updates, <code>gamersequalizer.exe --install</code> and <code>--uninstall</code> support <code>--silent</code>.</li>
+            <li>Unpack the latest ZIP from <a href="https://github.com/PixCZ/GamersEqualizer/releases/latest">GitHub Releases</a> into a folder (keep the <code>.exe</code> and <code>.dll</code> together).</li>
+            <li>Run <code>gamersequalizer.exe</code> and click the install bar (copies to <code>%ProgramFiles%\GamersEqualizer\</code> and attaches audio effects; asks for admin once, audio cuts out briefly).</li>
+            <li>Reopen any app already recording. Scripts and updates can use <code>--install</code> / <code>--uninstall</code> with <code>--silent</code>.</li>
           </ol>
 
           <div class="install-notes">
             <p>
               <span class="status-badge">Winget status</span> &mdash;
-              The package manifest (<code>PixCZ.GamersEqualizer</code>) is submitted and waiting for winget approval. Until it lands, download the ZIP from GitHub Releases above.
+              <code>PixCZ.GamersEqualizer</code> is waiting for winget approval; install from GitHub Releases until then.
             </p>
             <p>
-              <strong>Microsoft SmartScreen:</strong> Windows will likely show &ldquo;Windows protected your PC&rdquo; because the app is new and not signed by a commercial certificate. Choose <strong>More info &rarr; Run anyway</strong>. Note that Windows 11 Smart App Control blocks unsigned apps without a bypass option. Releases include GitHub-signed SLSA build attestations and a CycloneDX SBOM.
+              <strong>SmartScreen &amp; provenance:</strong> Expect &ldquo;Windows protected your PC&rdquo; because the app is unsigned &mdash; choose <strong>More info &rarr; Run anyway</strong> (Windows 11 Smart App Control blocks unsigned apps without bypass). Releases ship with GitHub-signed SLSA attestations and a CycloneDX SBOM.
             </p>
             <p>
-              <strong>In development &amp; noise suppression expectations:</strong> Built primarily for Windows 11 (x64); it starts on Windows 10 1803+ with lighter testing. The bundled AI noise suppression does not match commercial tools like Krisp in Discord or Microsoft Teams &mdash; if your app already has those, use them; GamersEqualizer fills the gap everywhere else.
+              <strong>Honest expectations:</strong> Built for Windows 11 x64 (lightly tested on Windows 10 1803+). The bundled AI noise suppression will not match commercial Krisp in Discord or Microsoft Teams &mdash; use those where available; GamersEqualizer covers everything else.
             </p>
           </div>
         </div>
@@ -259,8 +255,6 @@
         <a href="https://github.com/PixCZ/GamersEqualizer">GitHub</a>
         <a href="https://github.com/PixCZ/GamersEqualizer/releases">Releases</a>
         <a href="https://github.com/PixCZ/GamersEqualizer/issues">Report an issue</a>
-        <a href="https://github.com/PixCZ/GamersEqualizer/blob/main/docs/building.md">Build guide</a>
-        <a href="https://github.com/PixCZ/GamersEqualizer/blob/main/DEVLOG.md">Devlog</a>
         <a href="https://github.com/PixCZ/GamersEqualizer/blob/main/LICENSE">GPL-3.0 License</a>
       </div>
       <p>
