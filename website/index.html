@@ -180,40 +180,42 @@
 
       <section class="section" id="latency">
         <h2>Measured latency</h2>
-        <p class="section-intro">
-          Processing runs in-place inside Windows audio (<code>audiodg.exe</code>) on your real devices instead of routing through a virtual sound card &mdash; <strong>Output EQ adds 0&nbsp;ms</strong>, and the app measures and shows live delay in the UI. For microphone noise suppression, GamersEqualizer uses publicly available open-source AI models tuned through testing to get the most out of them. Stronger models remove more noise at higher CPU load and added delay, so you choose the balance that fits your PC:
-        </p>
-        <div class="table-card">
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th scope="col">Microphone AI model</th>
-                <th scope="col" class="num">Added delay</th>
-                <th scope="col">Quality, CPU &amp; delay trade-off</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td>RNNoise</td>
-                <td class="num">10&nbsp;ms</td>
-                <td>Lowest CPU load; light noise removal (35&nbsp;ms with word-onset protection, 48&nbsp;kHz)</td>
-              </tr>
-              <tr>
-                <td>DeepFilterNet&nbsp;3</td>
-                <td class="num">30&nbsp;ms</td>
-                <td>Moderate CPU load; strong everyday noise removal (45&nbsp;ms with word-onset protection, 48&nbsp;kHz)</td>
-              </tr>
-              <tr>
-                <td>DPDFNet</td>
-                <td class="num">50&nbsp;ms</td>
-                <td>Highest CPU load; strongest noise removal, slight change to voice tone (60&nbsp;ms with word-onset protection, 48&nbsp;kHz)</td>
-              </tr>
-            </tbody>
-          </table>
+        <div class="install-card">
+          <p class="card-intro">
+            Processing runs in-place inside Windows audio (<code>audiodg.exe</code>) on your real devices instead of routing through a virtual sound card &mdash; <strong>Output EQ adds 0&nbsp;ms</strong>, and the app measures and shows live delay in the UI. For microphone noise suppression, GamersEqualizer uses publicly available open-source AI models tuned through testing to get the most out of them. Stronger models remove more noise at higher CPU load and added delay, so you choose the balance that fits your PC:
+          </p>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th scope="col">Microphone AI model</th>
+                  <th scope="col" class="num">Added delay</th>
+                  <th scope="col">Quality, CPU &amp; delay trade-off</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>RNNoise</td>
+                  <td class="num">10&nbsp;ms</td>
+                  <td>Lowest CPU load; light noise removal (35&nbsp;ms with word-onset protection, 48&nbsp;kHz)</td>
+                </tr>
+                <tr>
+                  <td>DeepFilterNet&nbsp;3</td>
+                  <td class="num">30&nbsp;ms</td>
+                  <td>Moderate CPU load; strong everyday noise removal (45&nbsp;ms with word-onset protection, 48&nbsp;kHz)</td>
+                </tr>
+                <tr>
+                  <td>DPDFNet</td>
+                  <td class="num">50&nbsp;ms</td>
+                  <td>Highest CPU load; strongest noise removal (60&nbsp;ms with word-onset protection, 48&nbsp;kHz)</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="table-note">
+            Separate from the microphone chain: <strong>Output EQ</strong> runs in-place at 0&nbsp;ms; <strong>Sidetone</strong> monitors your voice in sealed headphones at ~20&nbsp;ms (excluding hardware converters); optional <strong>Chat Quiet pauses</strong> adds 150&nbsp;ms to the Chat channel only so the first syllable is never cut (off by default).
+          </p>
         </div>
-        <p class="table-note">
-          Separate from the microphone chain: <strong>Output EQ</strong> runs in-place at 0&nbsp;ms; <strong>Sidetone</strong> monitors your voice in sealed headphones at ~20&nbsp;ms (excluding hardware converters); optional <strong>Chat Quiet pauses</strong> adds 150&nbsp;ms to the Chat channel only so the first syllable is never cut (off by default).
-        </p>
       </section>
 
       <section class="section" id="install">

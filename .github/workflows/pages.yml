@@ -36,6 +36,7 @@ jobs:
           mkdir -p _site/screenshots
           cp -r website/. _site/
           cp docs/screenshots/*.png _site/screenshots/
+          sed -i "s|/style.css|/style.css?v=${GITHUB_SHA::7}|g" _site/index.html
 
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
 

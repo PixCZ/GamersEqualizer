@@ -97,7 +97,7 @@ get it)
    | ---------------- | ----------- | ---------------------------------------------------------------------- |
    | RNNoise          | 10 ms       | Lightest; removes very little noise                                    |
    | DeepFilterNet 3  | 30 ms       | Removes noise well; a keystroke during speech sometimes gets through   |
-   | DPDFNet          | 50 ms       | Best at removing noise, but slightly changes the tone of your voice    |
+   | DPDFNet          | 50 ms       | Best at removing noise; highest CPU load                               |
 
 3. Voice EQ, voice leveler, and boost with a limiter.
 
