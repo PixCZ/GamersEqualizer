@@ -329,145 +329,6 @@ a:hover {
   display: block;
 }
 
-/* Floating measured-delay card */
-.latency-card {
-  margin-top: 14px;
-  border-radius: 12px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  background: rgba(24, 24, 28, 0.9);
-  color: #f4f4f5;
-  backdrop-filter: blur(18px) saturate(1.5);
-  -webkit-backdrop-filter: blur(18px) saturate(1.5);
-  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.38);
-  font-size: 0.8rem;
-  overflow: hidden;
-}
-
-.latency-head {
-  padding: 12px 15px 6px;
-}
-
-.latency-title {
-  margin: 0;
-  font-size: 0.92rem;
-  font-weight: 600;
-  color: #ffffff;
-}
-
-.latency-sub {
-  margin: 2px 0 0;
-  font-size: 0.75rem;
-  color: #b4b4bc;
-}
-
-.latency-list {
-  margin: 0;
-  padding: 6px 15px 12px;
-  display: grid;
-  gap: 6px;
-}
-
-.latency-row {
-  display: grid;
-  grid-template-columns: 112px 1fr 48px;
-  align-items: center;
-  gap: 10px;
-  font-variant-numeric: tabular-nums;
-}
-
-.latency-row dt {
-  color: #e4e4e7;
-  white-space: nowrap;
-}
-
-.latency-row dd {
-  margin: 0;
-  display: contents;
-}
-
-.bar-track {
-  display: block;
-  height: 6px;
-  border-radius: 3px;
-  background: rgba(255, 255, 255, 0.1);
-  overflow: hidden;
-}
-
-.bar-fill {
-  display: block;
-  height: 100%;
-  border-radius: 3px;
-  background: #ff8c40;
-}
-
-.latency-val {
-  text-align: right;
-  font-weight: 600;
-  color: #ffffff;
-  white-space: nowrap;
-}
-
-.latency-foot {
-  margin: 0;
-  padding: 8px 15px;
-  border-top: 1px solid rgba(255, 255, 255, 0.08);
-  font-size: 0.74rem;
-  color: #b4b4bc;
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-@media (min-width: 960px) {
-  .latency-card {
-    margin-top: 18px;
-  }
-
-  .latency-head {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 12px 18px 8px;
-  }
-
-  .latency-sub {
-    margin: 0;
-  }
-
-  .latency-list {
-    grid-template-columns: repeat(5, minmax(0, 1fr));
-    gap: 14px;
-    padding: 4px 18px 14px;
-  }
-
-  .latency-row {
-    grid-template-columns: 1fr auto;
-    grid-template-rows: auto auto;
-    gap: 6px 8px;
-    align-items: baseline;
-  }
-
-  .latency-row dt {
-    grid-column: 1;
-    grid-row: 1;
-  }
-
-  .latency-val {
-    grid-column: 2;
-    grid-row: 1;
-  }
-
-  .bar-track {
-    grid-column: 1 / -1;
-    grid-row: 2;
-  }
-
-  .latency-foot {
-    padding: 8px 18px;
-  }
-}
-
 /* Editorial overview */
 .prose {
   margin: 0 0 56px var(--indent);
@@ -533,6 +394,109 @@ a:hover {
   font-size: 0.94rem;
   line-height: 1.58;
   color: var(--text-2);
+}
+
+.section-intro {
+  margin: -10px 0 18px;
+  max-width: 68ch;
+  font-size: 0.95rem;
+  line-height: 1.6;
+  color: var(--text-2);
+}
+
+.table-card {
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.data-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.92rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.data-table th,
+.data-table td {
+  padding: 12px 18px;
+  text-align: left;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+
+.data-table thead th {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  background: var(--inset);
+}
+
+.data-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.data-table tbody td:first-child {
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.data-table td.num,
+.data-table th.num {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.data-table tbody td.num {
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.data-table tbody td:last-child {
+  color: var(--text-2);
+}
+
+@media (max-width: 560px) {
+  .data-table thead {
+    display: none;
+  }
+
+  .data-table tbody tr {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 4px 12px;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .data-table tbody tr:last-child {
+    border-bottom: 0;
+  }
+
+  .data-table tbody td {
+    padding: 0;
+    border: 0;
+  }
+
+  .data-table tbody td:last-child {
+    grid-column: 1 / -1;
+    font-size: 0.86rem;
+  }
+}
+
+.table-note {
+  margin: 12px 0 0;
+  max-width: 68ch;
+  font-size: 0.88rem;
+  line-height: 1.55;
+  color: var(--text-muted);
+}
+
+.table-note strong {
+  color: var(--text-2);
+  font-weight: 600;
 }
 
 .install-card {

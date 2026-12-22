@@ -95,6 +95,7 @@
       </a>
       <nav class="site-nav" aria-label="Primary">
         <a href="#features">Features</a>
+        <a href="#latency">Latency</a>
         <a href="#install">Install</a>
         <a href="https://github.com/PixCZ/GamersEqualizer">GitHub</a>
       </nav>
@@ -117,7 +118,7 @@
         </p>
       </section>
 
-      <section class="showcase" aria-label="Application screenshots and measured delay">
+      <section class="showcase" aria-label="Application screenshots">
         <input class="sr-only" type="radio" name="shot" id="shot-mixer" checked>
         <input class="sr-only" type="radio" name="shot" id="shot-eq">
         <input class="sr-only" type="radio" name="shot" id="shot-mic">
@@ -143,54 +144,6 @@
           <figure class="shot shot-sidetone">
             <img src="screenshots/sidetone.png" alt="GamersEqualizer Sidetone view with delay readout, volume, pause noise suppression, and dedicated EQ" width="1347" height="1141" loading="lazy" decoding="async">
           </figure>
-
-          <aside class="latency-card" aria-label="Measured added audio delay">
-            <div class="latency-head">
-              <p class="latency-title">Measured added delay</p>
-              <p class="latency-sub">In-place Windows APO &middot; measured, not guessed</p>
-            </div>
-            <dl class="latency-list">
-              <div class="latency-row">
-                <dt>Output EQ</dt>
-                <dd>
-                  <span class="bar-track" aria-hidden="true"><span class="bar-fill" style="width: 3%"></span></span>
-                  <span class="latency-val">0 ms</span>
-                </dd>
-              </div>
-              <div class="latency-row">
-                <dt>RNNoise</dt>
-                <dd>
-                  <span class="bar-track" aria-hidden="true"><span class="bar-fill" style="width: 20%"></span></span>
-                  <span class="latency-val">10 ms</span>
-                </dd>
-              </div>
-              <div class="latency-row">
-                <dt>Sidetone</dt>
-                <dd>
-                  <span class="bar-track" aria-hidden="true"><span class="bar-fill" style="width: 40%"></span></span>
-                  <span class="latency-val">~20 ms</span>
-                </dd>
-              </div>
-              <div class="latency-row">
-                <dt>DeepFilterNet 3</dt>
-                <dd>
-                  <span class="bar-track" aria-hidden="true"><span class="bar-fill" style="width: 60%"></span></span>
-                  <span class="latency-val">30 ms</span>
-                </dd>
-              </div>
-              <div class="latency-row">
-                <dt>DPDFNet</dt>
-                <dd>
-                  <span class="bar-track" aria-hidden="true"><span class="bar-fill" style="width: 100%"></span></span>
-                  <span class="latency-val">50 ms</span>
-                </dd>
-              </div>
-            </dl>
-            <p class="latency-foot">
-              <span>0 network code</span>
-              <span>Native Windows APO</span>
-            </p>
-          </aside>
         </div>
       </section>
 
@@ -223,6 +176,44 @@
             <p>Hear yourself through sealed headphones at ~20&nbsp;ms delay with independent volume, pause noise suppression, and EQ. The background service keeps running after you close the window, lets laptop dGPUs sleep, and supports English &amp; Czech in light and dark themes.</p>
           </article>
         </div>
+      </section>
+
+      <section class="section" id="latency">
+        <h2>Measured latency</h2>
+        <p class="section-intro">
+          Processing runs in-place inside Windows audio (<code>audiodg.exe</code>) on your real devices instead of routing through a virtual sound card &mdash; <strong>Output EQ adds 0&nbsp;ms</strong>, and the app measures and shows live delay in the UI. For microphone noise suppression, GamersEqualizer uses publicly available open-source AI models tuned through testing to get the most out of them. Stronger models remove more noise at higher CPU load and added delay, so you choose the balance that fits your PC:
+        </p>
+        <div class="table-card">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th scope="col">Microphone AI model</th>
+                <th scope="col" class="num">Added delay</th>
+                <th scope="col">Quality, CPU &amp; delay trade-off</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>RNNoise</td>
+                <td class="num">10&nbsp;ms</td>
+                <td>Lowest CPU load; light noise removal (35&nbsp;ms with word-onset protection, 48&nbsp;kHz)</td>
+              </tr>
+              <tr>
+                <td>DeepFilterNet&nbsp;3</td>
+                <td class="num">30&nbsp;ms</td>
+                <td>Moderate CPU load; strong everyday noise removal (45&nbsp;ms with word-onset protection, 48&nbsp;kHz)</td>
+              </tr>
+              <tr>
+                <td>DPDFNet</td>
+                <td class="num">50&nbsp;ms</td>
+                <td>Highest CPU load; strongest noise removal, slight change to voice tone (60&nbsp;ms with word-onset protection, 48&nbsp;kHz)</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="table-note">
+          Separate from the microphone chain: <strong>Output EQ</strong> runs in-place at 0&nbsp;ms; <strong>Sidetone</strong> monitors your voice in sealed headphones at ~20&nbsp;ms (excluding hardware converters); optional <strong>Chat Quiet pauses</strong> adds 150&nbsp;ms to the Chat channel only so the first syllable is never cut (off by default).
+        </p>
       </section>
 
       <section class="section" id="install">
