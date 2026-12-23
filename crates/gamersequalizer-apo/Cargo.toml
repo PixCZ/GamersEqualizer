@@ -25,6 +25,8 @@ rubato = "5"
 # Silero VAD v6 (pure Rust, see crates/ports/silero_vad/README.md): tells speech from coughs and
 # noise on chat streams for Automatic ChatMix; the mic chain already builds it.
 silero_vad = { path = "../ports/silero_vad" }
+# RNNoise 0.2 (pure Rust): second voice detector for quiet pauses; the mic chain already builds it.
+rnnoise2 = { path = "../ports/rnnoise2", default-features = false }
 
 [build-dependencies]
 # Version resource in the DLL; the daemon already builds with it.

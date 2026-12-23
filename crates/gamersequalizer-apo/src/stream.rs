@@ -3,6 +3,7 @@
 
 use super::*;
 use gamersequalizer_common::ducking::{DuckRole, DuckSettings, GAP_HNS, StreamDucker, VoiceGate, dbg, game_playing};
+use rnnoise2::DenoiseState;
 use silero_vad::Vad48k;
 
 /// Records the level envelope into its stream-table slot, runs its channel's EQ once the daemon
@@ -31,6 +32,11 @@ pub(super) struct StreamProcessor {
   vad_hns: Option<u64>,
   /// Mono downmix for the detector; grows only for a larger block than seen before.
   mono: Vec<f32>,
+  /// Quiet pauses' second detector (`VoiceGate::hear_second`), run while the gate is on, and
+  /// its input frame with the samples filled so far. None = no `vad`, or the weights failed to load.
+  second: Option<Box<DenoiseState>>,
+  second_frame: [f32; DenoiseState::FRAME_SIZE],
+  second_filled: usize,
   pub(super) failed: bool,
 }
 
@@ -54,6 +60,18 @@ impl StreamProcessor {
       } else {
         None
       };
+      let second = vad.as_ref().and_then(|_| {
+        DenoiseState::new()
+          .map_err(|e| {
+            note(
+              Level::Warning,
+              format!(
+                "Stream: second voice detector failed to load ({e}); quiet pauses may cut the start of soft words"
+              ),
+            )
+          })
+          .ok()
+      });
       StreamProcessor {
         shm,
         slot,
@@ -68,6 +86,9 @@ impl StreamProcessor {
         vad,
         vad_prob: 0.0,
         vad_hns: None,
+        second,
+        second_frame: [0.0; DenoiseState::FRAME_SIZE],
+        second_filled: 0,
         failed: false,
       }
     }))
@@ -160,9 +181,31 @@ impl StreamProcessor {
       // After the ducker, which measured the stream as it came. Off, the gate opens and rests.
       let mut tuning = *self.ducker.tuning();
       tuning.voice_gate_db = if gate_on { tuning.voice_gate_db } else { 0.0 };
-      // The gate opens on a lower probability than the ducker: a soft onset must not be cut.
-      let gate_speech = is_speech || (gate_on && self.vad_hns == Some(now) && self.vad_prob >= tuning.voice_gate_prob);
-      self.gate.process(buf, channels, gate_speech, &tuning);
+      // The gate has its own thresholds on the probability. Without the detector any sound is speech.
+      let prob = match self.vad {
+        Some(_) if self.vad_hns == Some(now) => self.vad_prob,
+        Some(_) => 0.0,
+        None => 1.0,
+      };
+      if gate_on {
+        self.hear_second(buf.len() / channels.max(1));
+      }
+      self.gate.process(buf, channels, prob, now, &tuning);
+    }
+  }
+
+  /// The block's downmix (`detect_speech` left it in `mono`) through the gate's second detector.
+  fn hear_second(&mut self, frames: usize) {
+    let Some(second) = self.second.as_mut() else { return };
+    for &x in self.mono.iter().take(frames) {
+      if let Some(slot) = self.second_frame.get_mut(self.second_filled) {
+        *slot = x * 32768.0; // RNNoise wants the i16 range
+      }
+      self.second_filled += 1;
+      if self.second_filled >= self.second_frame.len() {
+        self.second_filled = 0;
+        self.gate.hear_second(second.voice_probability(&self.second_frame));
+      }
     }
   }
 

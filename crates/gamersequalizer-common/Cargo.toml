@@ -16,6 +16,8 @@ workspace = true
 hound = "3.5"
 # duck_sim example: the same voice detector the APO runs on chat streams.
 silero_vad = { path = "../ports/silero_vad" }
+# gate_sim example: the second detector the APO runs for quiet pauses.
+rnnoise2 = { path = "../ports/rnnoise2", default-features = false }
 
 [[example]]
 name = "duck_sim"

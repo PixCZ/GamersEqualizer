@@ -4832,3 +4832,50 @@ builds only in an interleaved run. The buffer cache setting changes nothing, so 
 **Kept:** the update, for the security fixes only. Not released on its own; it goes out with the next
 release. The comments in `gru_kernel.rs` and `f16_weights.rs` still describe 0.23.11's behaviour; whether
 those workarounds are still needed in 0.23.12 was not checked.
+
+## Milestone 82: Quiet non-speech opens in 40 ms, ignores Signal's ringtone and most breathing (2026-12-23)
+
+Three complaints from live calls about 0.4.8's chat gate: 150 ms of delay is too much, Signal's ringtone
+came through at full volume in places, and (with the first fix) breathing came through.
+
+**Ringtone.** Silero decides per 32 ms chunk and carries state, so the same tone scores 0.07 or 0.48
+depending on its level and on where the chunks fall; the gate opened from 0.1. Over 10 levels x 16 offsets
+of Signal's own ringtone the old gate let it through in 103 of 160 runs. Until someone has spoken, and
+again a minute after the last speech, the gate now needs Silero at 0.5, or 0.1 with RNNoise agreeing (4 of
+the last 6 frames at 0.7): 0 of 160. A ring within that minute can still leak.
+
+**Delay.** RNNoise 0.2 (Full) now listens next to Silero, as in the microphone's gate. It answers every
+10 ms and hears other words than Silero does. Word starts more than 3 dB quieter at 40 ms of lookahead,
+gate kept in a call (1176 words, simulated decision, before the breathing fix):
+
+| Detector                        |   Cut words | Note                        |
+| ------------------------------- | ----------: | --------------------------- |
+| Silero from 0.1                 |       2.0 % |                             |
+| Two Sileros, half a chunk apart |       1.6 % |                             |
+| RNNoise Full / Little alone     | 5.6 / 7.2 % |                             |
+| RNNoise 2017 alone              |       4.8 % | opens on the ringtone       |
+| Silero + RNNoise Full           |       0.3 % | kept; about 0.5 % of a core |
+| Silero + RNNoise Little         |       0.7 % | opens more often on keys    |
+| Silero + RNNoise 2017           |       0.4 % | opens on the ringtone       |
+
+**Breathing.** RNNoise calls a breath a voice, and Silero is more sensitive right after speech. Anything
+short of Silero 0.5 now opens the gate for 0.1 s in total and does not hold it; the hold went from 1 s to
+0.5 s. A burst under 0.1 s (a knock) holds 0.3 s. Share of the clip with the gate open, ESC-50 clips at
+three levels right after speech:
+
+| Sound     | 0.4.8 |  Now |
+| --------- | ----: | ---: |
+| Breathing |  54 % | 17 % |
+| Snoring   |  45 % | 16 % |
+| Coughing  |  85 % | 48 % |
+| Sneezing  |  80 % | 64 % |
+| Laughing  |  66 % | 29 % |
+
+**The price**, on 1086 words after a pause (own recordings and captures at three levels; many are the same
+take at several stages of the chain): in a call 1.1 % start more than 3 dB quieter (0.4.8: 0.2 %), the first
+word after a minute of silence 2.4 % (0 %). Whispering and laughter are lowered more often. Music in the
+caller's microphone opens the gate more often than before RNNoise joined.
+
+**Dropped:** tonality (linear prediction gain) to tell the ringtone from speech, voiced speech is as tonal;
+two Silero chunks in a row, the ringtone holds 0.38 over two; a delay setting in the app, 40 ms is close
+to the microphone gate's lead. No recording of a yawn was available, so yawning is not measured.

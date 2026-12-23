@@ -1,10 +1,10 @@
 //! Quiet pauses offline: runs a chat recording through the stream APO's path (Silero VAD on a mono
-//! downmix, 10 ms blocks, the gate's own probability from `stream.rs::duck`, then `VoiceGate`
+//! downmix, RNNoise, 10 ms blocks, then `VoiceGate`
 //! with its lookahead), so the first word after a pause and the quiet in the pauses can be measured
 //! without a call or a new APO install. 48 kHz WAV only.
 //!
 //!   cargo run --release -p gamersequalizer-common --example gate_sim -- <chat.wav> [out.wav]
-//!     [--voice_gate_db 30] [--voice_gate_lookahead_s 0.15] [--voice_gate_prob 0.1] [--<any DuckTuning name> v]
+//!     [--voice_gate_db 30] [--voice_gate_lookahead_s 0.04] [--voice_gate_prob 0.1] [--<any DuckTuning name> v]
 //!
 //! Prints, for every speech onset after a pause (the level crosses a threshold halfway between the
 //! recording's noise floor and its speech level, after 300 ms below it): how many dB quieter the
@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use gamersequalizer_common::ducking::{DuckTuning, VoiceGate};
+use rnnoise2::DenoiseState;
 use silero_vad::Vad48k;
 
 const RATE: u32 = 48_000;
@@ -58,14 +59,18 @@ fn run() -> Result<(), String> {
 
   // The APO's path: the detector on the block as it comes, the gate on the same block.
   let mut vad = Vad48k::new().map_err(|e| format!("voice detector: {e}"))?;
+  let mut second = DenoiseState::new().map_err(|e| format!("second voice detector: {e}"))?;
   let mut gate = VoiceGate::new(RATE as f32, channels);
   let (mut prob, mut out, mut flags) = (0.0f32, samples.clone(), Vec::new());
-  for block in out.chunks_exact_mut(BLOCK * channels) {
+  for (n, block) in out.chunks_exact_mut(BLOCK * channels).enumerate() {
     let mono = downmix(block, channels);
     vad.process(&mono, |p| prob = p);
     let speech = prob >= tuning.speech_prob || prob >= tuning.voice_gate_prob;
     flags.push(speech);
-    gate.process(block, channels, speech, &tuning);
+    let now = n as u64 * 100_000; // 10 ms blocks in 100 ns units
+    let frame: Vec<f32> = mono.iter().map(|x| x * 32768.0).collect();
+    gate.hear_second(second.voice_probability(&frame));
+    gate.process(block, channels, prob, now, &tuning);
   }
 
   // What comes out at frame i + delay is what went in at frame i.

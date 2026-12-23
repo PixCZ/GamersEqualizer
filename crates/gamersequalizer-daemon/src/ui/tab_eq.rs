@@ -417,10 +417,10 @@ fn quiet_pauses_card(ui: &mut Ui, state: &mut AppState) {
       }
     });
     ui.label(theme::caption(tr(
-      "Turns the chat down while nobody is talking, so a fan or keyboard on the other end is not heard between sentences. Delays the chat by 0.15 s; whispering may be turned down too.",
+      "Turns the chat down while nobody is talking, so a fan or keyboard on the other end is not heard between sentences. Delays the chat by 0.04 s; whispering may be turned down too.",
     )))
     .on_hover_text(tr(
-      "For calls where the other person's microphone picks up noise and they cannot fix it on their side. The noise is still there while someone speaks. The app needs the 0.15 s delay to open before the first word, so the chat comes slightly later than the game. Very quiet speech, such as whispering, is not recognized as speech and may be turned down too. Needs the audio effects installed on this output (banner at the top).",
+      "For calls where the other person's microphone picks up noise and they cannot fix it on their side. The noise is still there while someone speaks. The app needs the 0.04 s delay to open before the first word, so the chat comes slightly later than the game. Very quiet speech, such as whispering, is not recognized as speech and may be turned down too. Needs the audio effects installed on this output (banner at the top).",
     ));
   });
 }

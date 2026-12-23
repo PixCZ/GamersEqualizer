@@ -122,7 +122,8 @@ duck_tuning! {
   voice_gate_db = 0.0 in 0.0..=40.0,
   /// The gate stays open this long after the last speech chunk, over the pauses inside a sentence.
   /// A fixed hold, not the ducker's learned one: the gate closes this long after every sentence.
-  voice_gate_hold_s = 1.0 in 0.05..=3.0,
+  /// 0.5 s: 1 s let the breaths after a sentence through and kept no more of the words.
+  voice_gate_hold_s = 0.5 in 0.05..=3.0,
   /// Time constants of opening and closing. Opening is fast because the detector only decides at the
   /// end of a 32 ms chunk; closing is slow so a trailing word is not clipped.
   voice_gate_attack_s = 0.01 in 0.001..=0.5,
@@ -130,11 +131,13 @@ duck_tuning! {
   /// How long the gate delays the chat to decide on audio that has not played yet, so it is open
   /// before the first syllable comes out (the detector decides at the end of a 32 ms chunk, later for
   /// a soft onset). Up to `voice_gate::MAX_LOOKAHEAD_S`.
-  /// Measured with `gate_sim` on a call with a keyboard: the detector said speech 130 ms after a soft
-  /// onset, so 64 ms left that word 8.5 dB quieter and 150 ms left it untouched.
-  voice_gate_lookahead_s = 0.15 in 0.0..=0.15,
-  /// The voice detector's probability from which the gate counts speech: lower than `speech_prob`,
-  /// because an open gate on a noise costs little and a closed one on a soft onset cuts a word. At
+  /// 40 ms, with Silero and RNNoise listening: of 1086 words after a pause (the private recordings and
+  /// captures at three levels, 40 dB depth) 1.4 % start more than 3 dB quieter; 1.2 % at 60 ms.
+  /// Silero alone from 0.1: 0.2 % at 150 ms, which was heard as a late chat and let breathing through.
+  voice_gate_lookahead_s = 0.04 in 0.0..=0.15,
+  /// The voice detector's probability from which the gate opens for a moment (what it takes to stay open is in
+  /// `voice_gate.rs`): lower than `speech_prob`,
+  /// because a moment of noise costs little and a closed gate on a soft onset cuts a word. At
   /// 0.1 the same call's keyboard still did not open it (pauses 29.7 dB quieter of 30).
   voice_gate_prob = 0.1 in 0.05..=0.95,
 }

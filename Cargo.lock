@@ -974,6 +974,7 @@ dependencies = [
  "embed-resource",
  "gamersequalizer-common",
  "gamersequalizer-mic-chain",
+ "rnnoise2",
  "rubato",
  "silero_vad",
  "windows",
@@ -985,6 +986,7 @@ name = "gamersequalizer-common"
 version = "0.1.0"
 dependencies = [
  "hound",
+ "rnnoise2",
  "serde",
  "serde_json",
  "silero_vad",
