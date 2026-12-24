@@ -1,9 +1,13 @@
 # GamersEqualizer
 
-An audio control center for Windows, built for gamers: per-app mixer with ChatMix and Automatic
-ChatMix, headphone correction EQ, game profiles, sidetone, and a low-latency microphone chain with echo
-cancellation and AI noise suppression. It works in every app. For your peace of mind it has no network
-code at all: it cannot send your voice, or anything else, anywhere.
+A low-latency gaming equalizer and audio control center for Windows 11: per-app mixer with ChatMix
+and Automatic ChatMix, headphone correction parametric equalizer (AutoEQ / SquigLink), automatic
+game profiles, sidetone, and a microphone chain with echo cancellation and AI noise suppression. It
+works in every app. For your peace of mind it has no network code at all: it cannot send your voice,
+or anything else, anywhere.
+
+Website: [gamersequalizer.nemec.space](https://gamersequalizer.nemec.space) ·
+[Latest release](https://github.com/PixCZ/GamersEqualizer/releases/latest)
 
 Sound delay (latency) comes first. That is why the processing runs as a Windows audio effect (APO),
 inside Windows audio and on your real devices, instead of through a virtual sound card: sound takes no
@@ -59,9 +63,9 @@ firmware). Keep the maker's app for that.
   takes the place of the ChatMix slider while on and a bar shows how far the game is lowered now. It
   also works for games with Dolby Atmos / spatial sound; the app then lowers the game's own volume.
 
-**Headphone & game EQ**
+**Headphone AutoEQ & game profiles**
 
-- A parametric EQ with draggable filters on a live frequency-response graph.
+- A parametric equalizer with draggable filters on a live frequency-response graph.
 - Headphone correction stacks on top of game, chat and media profiles instead of replacing them.
 - Import headphone profiles from [AutoEQ](https://github.com/jaakkopasanen/AutoEq) or
   [SquigLink](https://squig.link), or share your own

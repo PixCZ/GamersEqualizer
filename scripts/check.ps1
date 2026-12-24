@@ -32,6 +32,7 @@ function Gate([string]$name, [scriptblock]$body) {
   $summary.Add("OK    $name ($([int]$t.Elapsed.TotalSeconds) s)")
 }
 
+Gate 'supply-chain (self-test, deps)' { & (Join-Path $PSScriptRoot 'check-supply-chain.ps1') -SelfTest -Deps }
 Gate 'fmt' { cargo fmt -- --check }
 Gate 'clippy --workspace' { cargo clippy --workspace --all-targets -- -D warnings }
 Gate 'clippy apo (debug-capture)' { cargo clippy -p gamersequalizer-apo --all-targets --features debug-capture -- -D warnings }
@@ -44,6 +45,9 @@ Gate 'installer self-check' { & (Join-Path $PSScriptRoot 'tests\apo-install.test
 # The installer runs under Windows PowerShell 5.1 on users' PCs; PowerShell 7 (CI) accepts syntax
 # it does not have. Under 5.1 already, the gate above was that run.
 if ($PSVersionTable.PSEdition -eq 'Core') {
+  Gate 'supply-chain self-check (Windows PowerShell 5.1)' {
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'check-supply-chain.ps1') -SelfTest
+  }
   Gate 'installer self-check (Windows PowerShell 5.1)' {
     powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'tests\apo-install.tests.ps1')
   }

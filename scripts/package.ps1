@@ -222,6 +222,11 @@ foreach ($bin in 'gamersequalizer.exe', 'gamersequalizer_apo.dll') {
   if ($text -match 'VSTPluginMain') { throw "$bin exports VSTPluginMain" }
 }
 
+# Zero-network PE import/string + hardening gate (and full deps/allowlist gate on final builds).
+$scArgs = @{ Binary = @((Join-Path $stage 'gamersequalizer.exe'), (Join-Path $stage 'gamersequalizer_apo.dll')) }
+if (-not $Fast) { $scArgs.SelfTest = $true; $scArgs.Deps = $true }
+& (Join-Path $PSScriptRoot 'check-supply-chain.ps1') @scArgs
+
 Compress-Archive -Path $stage -DestinationPath $zip
 $hash = (Get-FileHash $zip -Algorithm SHA256).Hash
 
