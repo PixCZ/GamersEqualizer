@@ -57,7 +57,7 @@
         "description": "Audio control center for Windows built for gamers: per-app mixer with ChatMix and Automatic ChatMix, parametric headphone correction EQ stacked with automatic game profiles, sidetone, and a low-latency microphone chain running as native Windows APOs with no virtual sound card and no network code.",
         "applicationCategory": "MultimediaApplication",
         "operatingSystem": "Windows 11 (x64)",
-        "keywords": "GamersEqualizer, Gamers Equalizer, Windows 11 equalizer, gaming equalizer, AutoEQ Windows, SquigLink, parametric equalizer, ChatMix, Automatic ChatMix, SteelSeries Sonar profiles, AI noise suppression, WebRTC AEC3, echo cancellation, sidetone, Windows APO",
+        "keywords": "GamersEqualizer, Gamers Equalizer, Windows 11 equalizer, gaming equalizer, AutoEQ Windows, SquigLink, parametric equalizer, ChatMix, Automatic ChatMix, audio ducking, SteelSeries Sonar profiles, AI noise suppression, keyboard noise suppression, mouse click suppression, WebRTC AEC3, echo cancellation, sidetone, mic monitoring, Windows APO",
         "isAccessibleForFree": true,
         "author": {
           "@type": "Person",
@@ -164,7 +164,7 @@
         <div class="grid">
           <article class="card">
             <h3>Mixer, Tray Flyout &amp; Automatic ChatMix</h3>
-            <p>Five channels with drag-and-drop routing and a tray panel for per-app sliders, output switching, ChatMix, Game EQ strength, and a live recording-level icon. Automatic ChatMix ducks games while friends speak (including Dolby Atmos, DTS, and Windows Sonic). Optional Chat <strong>Quiet non-speech</strong> mutes a noisy teammate between sentences &mdash; more limited than the AI mic chain (noise during speech passes through, 40&nbsp;ms chat delay).</p>
+            <p>Five channels with drag-and-drop routing and a tray panel for per-app sliders, output switching, ChatMix, Game EQ strength, and a live recording-level icon. Automatic ChatMix provides hands-free audio ducking while friends speak (including Dolby Atmos, DTS, and Windows Sonic). Optional Chat <strong>Quiet non-speech</strong> mutes a noisy teammate between sentences &mdash; more limited than the AI mic chain (noise during speech passes through, 40&nbsp;ms chat delay).</p>
           </article>
           <article class="card">
             <h3>Headphone AutoEQ &amp; Game Profiles</h3>
@@ -172,10 +172,10 @@
           </article>
           <article class="card">
             <h3>Microphone AI Noise Suppression &amp; Echo Cancellation</h3>
-            <p>System-wide Windows mic effect for Discord, Teams, Signal, OBS, and browsers. Rust WebRTC AEC3 echo cancellation, three AI noise models (RNNoise 10&nbsp;ms, DeepFilterNet&nbsp;3 30&nbsp;ms, DPDFNet 50&nbsp;ms), voice EQ, and a learning voice leveler that holds one loudness even when call apps move Windows mic gain.</p>
+            <p>System-wide Windows mic effect for Discord, Teams, Signal, OBS, and browsers. Suppresses keyboard typing, mouse clicks, fan noise, and speaker echo (Rust WebRTC AEC3) purely on the CPU &mdash; no RTX GPU required &mdash; with three AI models (RNNoise 10&nbsp;ms, DeepFilterNet&nbsp;3 30&nbsp;ms, DPDFNet 50&nbsp;ms), voice EQ, and a learning voice leveler that holds one loudness even when call apps move Windows mic gain.</p>
           </article>
           <article class="card">
-            <h3>Sidetone &amp; Everyday Polish</h3>
+            <h3>Sidetone (Mic Monitoring) &amp; Everyday Polish</h3>
             <p>Hear yourself through sealed headphones at ~20&nbsp;ms delay with independent volume, pause noise suppression, and EQ. The background service keeps running after you close the window, lets laptop dGPUs sleep, and supports English &amp; Czech in light and dark themes.</p>
           </article>
         </div>

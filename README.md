@@ -57,7 +57,7 @@ firmware). Keep the maker's app for that.
   there too, with a button for its fix. The main window opens from its "Open settings" row or from the
   icon's right-click menu.
 - A ChatMix slider balances game against chat.
-- Automatic ChatMix (new in 0.3.0, still needs more testing) lowers the game while someone in the voice
+- Automatic ChatMix (hands-free audio ducking; new in 0.3.0, still needs more testing) lowers the game while someone in the voice
   chat (a chat app on the Chat channel) talks over it, and brings it back when they stop. One Strength
   slider: at the default 50 % the voice ends up about twice as loud as the game, at 100 % about three times. It is off by default; switch it on in Output & headphones or on Mixer & device, where it
   takes the place of the ChatMix slider while on and a bar shows how far the game is lowered now. It
@@ -95,7 +95,7 @@ get it)
 
 1. Speaker echo cancellation (a Rust port of WebRTC AEC3). It takes what the speakers play from this
    app's effect on the playback device, so that device needs the effect too (the app offers to set it up).
-2. AI noise suppression. Each model trades delay against how much noise it removes:
+2. AI noise suppression (suppresses keyboard typing, mouse clicks and fan noise purely on the CPU — no RTX GPU required). Each model trades delay against how much noise it removes:
 
    | Model            | Added delay | What to expect                                                         |
    | ---------------- | ----------- | ---------------------------------------------------------------------- |
@@ -109,7 +109,7 @@ The page shows live levels, echo removed, CPU load and the measured delay.
 
 ![Microphone](docs/screenshots/microphone.png)
 
-**Sidetone**
+**Sidetone (mic monitoring)**
 
 Sealed headphones block your own voice. Sidetone plays the microphone back into them with about 20 ms
 of delay. It has its own volume, noise suppression and EQ, which don't touch what the others hear.
